@@ -138,3 +138,52 @@ no `DM_LSFG`.
 - Device left force-stopped; env cleaned (removed `DM_VK_CRASH_TRACE`, `DM_VK_PSO_ASYNC`,
   live dispatch/profiling overrides), final snapshot `envs/env-final-20261224.txt`.
   Battery 14% and charging on USB.
+
+## 6. Follow-up: crumbs run + selective `acee` ablations (2026-12-24 ~12:30–13:20)
+
+### Breadcrumbs run (New Game with X skip)
+- `DM_VK_CRUMBS=2`, `6e9beab8951c1c7f:1`, clean final env. New Game auto-played into the
+  Wrenwood cutscene; `X~4` was sent at frame ~5401 and the game **did not hang** — it
+  continued past frame 8101 with 2 `[RED]` lines (ADPF warning + one recovered GPU-wait-for-
+  CPU line). Log: `logs/newgame_crumbs_xskip_success_20261224.log`, screenshot:
+  `screenshots/newgame_crumbs_xskip_gameplay_20261224.png`.
+- This supports that the earlier "X-skip hang" at frame 5551 was likely the same
+  intermittent New Game/loading hang rather than X itself, and/or that timing changes
+  (crumbs barriers) avoid it. The intermittent New Game hang remains unresolved.
+
+### Selective `acee113d1dc7611a` ablations
+Patched all 3 library variants of `acee113d1dc7611a` (extracted from
+`android-pack/shaders/v-b5a837f4ba21/dmsh_vk.lib`, `spirv-val --target-env vulkan1.3`
+valid) and loaded them via `DM_VK_SPV_OVERRIDE` on the fixed-save anchored benchmark. Logs
+confirm `a module replaced by patched file 0` in every run (override active). Warm stats
+exclude the first 112 frames; baseline drift is large (see W0→W2).
+
+| Run | Patch | warm mean ms | p50 | p90 |
+|---|---|---:|---:|---:|
+| `W0` / `W0b` | baseline (early) | 105.0 / 100.8 | 98.2 / 94.7 | 146.1 / 130.5 |
+| `W2` | baseline (repeat, same time window as ablations) | 95.5 | 90.5 | 113.4 |
+| `TEX` | 29 image sample/fetch results → null constant | 93.9 | 89.0 | 119.8 |
+| `SHFL` | 2 shuffle ops in helpers `%152`/`%153` (104 calls) → copy of input value | 92.8 | 86.0 | 117.7 |
+| `RAW` | raw-load helper `%149` physical `OpLoad` (462 calls) → null constant | 85.5 | 81.0 | 103.7 |
+| `RAW2` | same, repeat | 82.5 | 80.2 | 91.5 |
+| `CONSTACEE2` | all output stores → 1.0 | 88.5 | 84.5 | 104.9 |
+| `SKIPACEE` | skip the 121 `acee…` draws | 88.3 | 81.7 | 104.0 |
+
+Interpretation:
+- **Raw global-memory loads are the dominant single class.** Against the same-window
+  baseline `W2` (95.5 ms mean), neutralizing the raw-load helper drops to 82.5–85.5 ms
+  (p90 91.5–103.7 vs 113.4), matching the full constant-colour ablation (~88.5) and
+  draw-skip (~88.3). The texture and shuffle ablations are near the same-window baseline
+  (93.9 / 92.8 mean; p90 slightly worse), i.e. small/noisy rather than the main cost.
+- Caveat: the RAW patch replaces the load result with a constant; the SPIR-V still has its
+  29 image ops and 2 shuffle ops, but Turnip/NIR may propagate the constant and DCE some
+  dependent work, so the exact isolated raw-load cost needs a shader dump/instruction-level
+  check. TEX/SHFL patches can likewise be folded by the compiler. Still, the ordering is
+  clear enough to prioritize the raw-load/address path next.
+- Patch sources: `<scratch>/ablate_acee.py` and `<scratch>/acee-patch/` (device
+  copies under `<ablate>/`); override env was removed after the runs.
+
+### Sustained session (in progress at time of writing)
+- Started 21-minute fixed-save Wrenwood session with the clean final config, sampling
+  battery/temperature/thermal zones/frame count every 10 s into `sustained-samples.tsv` and
+  log `sustained.log` (see section 7 once complete).

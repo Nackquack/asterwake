@@ -107,3 +107,13 @@ controllable Wrenwood with `6e9beab8951c1c7f:1`. Two later runs with the same ca
 inconclusive and `PSO_ASYNC=0` did not help. `newgame_autoplay_gameplay_20261224.webp` is the
 gameplay screenshot; details in `session-notes/SESSION_NOTES_20261224.md`.
 
+### 2026-12-24 selective acee ablations
+
+Logs `W2.log.gz` (baseline repeat), `TEX.log.gz`, `SHFL.log.gz`, `RAW.log.gz`/`RAW2.log.gz`
+(raw-load helper neutralization, two runs), with patched SPIR-V built from the library's
+`acee113d1dc7611a` variants; screenshots `W2.webp`, `TEX.webp`, `RAW.webp`, `RAW2.webp`,
+`SHFL.webp`. Raw loads dominate (~13 ms mean recovered vs same-window baseline); TEX and
+SHFL are small/noisy. `newgame_crumbs_xskip_success_20261224.log.gz` shows a `DM_VK_CRUMBS=2`
+New Game run surviving `X~4`, supporting that the earlier X-skip hang was the intermittent
+loading hang. Details in `session-notes/SESSION_NOTES_20261224.md`.
+
