@@ -249,6 +249,17 @@ export ANDROID_HOME="$HOME/Android/Sdk" ANDROID_SDK_ROOT="$HOME/Android/Sdk" \
 | Host / platform / video | `dm/host/{hle_codec_video.c,hle_svc.c,plat/movie_avc_android.c,plat/plat_android.c}`, `android/app/src/main/java/dev/nxnative/android/Lsfg.java` |
 | Tools / docs / profile | `dm/gfx/tools/shader_split.py`, `docs/{env_switches.tsv,advanced_settings.tsv,reference/shaders.md,agents/symptoms.md}`, `dm/games/0400A58024718000/**` |
 
-The raw logs and screenshots from the validation sessions (5/5 boots, anchored A/B runs,
-driver comparisons, benchmark tables) are kept in the project's troubleshooting archive
-outside the repository; the tables and conclusions are reproduced here and in the game note.
+## Evidence archive
+
+The sanitized validation material (session notes for 2026-12-21 through 2026-12-23, every
+`env` used, gzipped full logs, WebP screenshots, analysis notes and the benchmark/play
+scripts) lives on the fork's evidence branch:
+<https://github.com/Nackquack/asterwake/tree/y700-evidence>
+
+Start with `README.md` there. The branch has no game files or keys; author local paths,
+device serial, IP addresses and dump-source names are replaced with placeholders in the text
+logs. Original PNGs and unredacted logs remain with the fork owner if anyone needs a specific
+raw file.
+
+See also [COMMUNITY_POST.md](COMMUNITY_POST.md) for a ready-to-post summary of the current
+state and the help wanted (it can be posted as an issue or discussion on the upstream).
