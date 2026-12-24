@@ -1,0 +1,9 @@
+17:09:01 fps: 21.7 game frames a second (46.2 ms), 21.7
+fps: 30.0 game frames a second (33.3 ms), 30.0
+fps: 30.0 game frames a second (33.3 ms), 30.0
+fps: 30.0 game frames a second (33.3 ms), 30.0
+fps: 30.0 game frames a second (33.3 ms), 30.0
+fps: 30.0 game frames a second (33.3 ms), 30.0
+fps: 16.9 game frames a second (59.2 ms), 16.9
+fps: 27.1 game frames a second (36.9 ms), 27.1
+fps: 18.4 game frames a second (54.4 ms), 18.4

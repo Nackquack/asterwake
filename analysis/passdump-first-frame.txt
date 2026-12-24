@@ -1,0 +1,16 @@
+[dm] [vk] ctl: passdump pass 101079 frame 2313 att#0 426x240 layers 1 hash 673addfd1a7ddb83 nonzero 0
+[dm] [vk] ctl: passdump pass 101079 frame 2313 att#1 426x240 layers 1 hash 673addfd1a7ddb83 nonzero 0
+[dm] [vk] ctl: passdump pass 101081 frame 2313 att#2 426x240 layers 1 hash 673addfd1a7ddb83 nonzero 0
+[dm] [vk] ctl: passdump pass 101081 frame 2313 att#3 426x240 layers 1 hash 673addfd1a7ddb83 nonzero 0
+[dm] [vk] ctl: passdump pass 101084 frame 2313 att#4 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101084 frame 2313 att#5 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101084 frame 2313 att#6 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101084 frame 2313 att#7 426x240 layers 1 hash fc0c9c684872dc04 nonzero 102240
+[dm] [vk] ctl: passdump pass 101084 frame 2313 att#8 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101085 frame 2313 att#9 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101085 frame 2313 att#10 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101085 frame 2313 att#11 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101085 frame 2313 att#12 426x240 layers 1 hash fc0c9c684872dc04 nonzero 102240
+[dm] [vk] ctl: passdump pass 101085 frame 2313 att#13 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101086 frame 2313 att#14 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0
+[dm] [vk] ctl: passdump pass 101086 frame 2313 att#15 426x240 layers 1 hash fdc69aa0f0f7d383 nonzero 0

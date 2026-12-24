@@ -1,0 +1,69 @@
+[dm] build: commit a822b6636fe7, shader chain 2c5a035df550, profile 0400A58024718000
+[nxlaunch] [readiness] 0400A58024718000: PASS; Adreno (TM) 830, Vulkan 1.3.284; driver Qualcomm Technologies Inc. Adreno Vulkan Driver (Driver Build: 3967b80d3b, Ica4ce9bea6, 1770914544 Date: 02/12/26 Compiler Version: E031.47.18.49 Driver Branch:), driver ID 8, version 0x80320048, the system's driver; RAM 10.9 GiB, Android SDK 36
+[nxlaunch] GPU driver: system (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+[nxlaunch] [nxlaunch] settings: GPU driver system (default), Upscaler gsr2 (default), Frame rate cap unset (default), Keep GPU clock up off (default), Background pipelines on (default), Predict unseen pipelines off (default)
+[nxlaunch] [adv] DM_VK_CRASH_TRACE=1 (env.txt)
+[dm] [vk] shader library <sd>/Games/Switch 2/0400A58024718000-work/android-pack/shaders/v-61b6cce413bc/dmsh_vk.lib: 74344 shaders, 100375 modules, 3173.3 MB (chain 2c5a035df550, Vulkan chain 61b6cce413bc, inputs e3ca3c4aff2f; 64-lane subgroups, storage buffers at 64)
+[dm] [RED] vk: ADPF graphics pipeline session of 3 threads not made (16): a plain one
+[dm] [vk] GPU crash trace enabled: guest render passes and compute dispatches, 1024 markers per replay slot, 1 ms sampling
+[dm] [RED] virtual pool 0x401f4efb90: aliasing physical pool pages is not yet on Android (memfd / placed Vulkan memory, android/PORTING.md)
+[dm] [vk] RAM saver: budget 2800 MiB, total 992.1 MiB (anon 780.7, swap 19.4, GPU 8.0 MiB via cache allocation estimate), allocated cache 8.0 MiB, cap 1815.9 MiB, bound yes, 7.9 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 184.0 MiB of placed pools
+[dm] [RED] vk: uniform buffer at 0x481cc127c0 is not 256-byte aligned: bound as a copy of the CPU's bytes
+[dm] [RED] vk: storage buffer at 0x78277d5000 is not in placed guest RAM: it is not bound
+[dm] [vk] GPU crash trace: sampler observed a GPU-completed marker (#7)
+[dm] [longframe] frame 1 (1.46 s) whole frame 33.4 ms, submit+present 165.1 ms, GPU 1.1 ms (busy; span 1.1 ms, 0.0 waiting for the recording); new pipelines 7 + shader libraries 0, 166.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590613616633498
+[dm] [longframe] frame 2 (1.68 s) whole frame 218.1 ms, submit+present 0.0 ms, GPU 2.4 ms (busy; span 2.4 ms, 0.0 waiting for the recording); new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590613834715061; waits: GPU fences 51.0, acquire 0.0; this thread's CPU 0.6, process CPU 25.8; page fau
+[dm] [longframe] frame 3 (1.82 s) whole frame 139.7 ms, submit+present 0.0 ms, GPU 1.6 ms (busy; span 1.6 ms, 0.0 waiting for the recording); busiest threads over 192 ms: '0x101a JobThrea' 85, 'vk-present' 14, '0x1017 GameThre' 10; new pipelines 1 + shader libraries 0, 0.4 ms in all; texture uploads 2 first + 0 re-uploads, 0.1 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=5906139743886
+[dm] [longframe] frame 4 (1.85 s) whole frame 33.4 ms, submit+present 0.0 ms, GPU 1.6 ms (busy; span 1.6 ms, 0.0 waiting for the recording); new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590614007779748; waits: GPU fences 0.0, acquire 0.0; this thread's CPU 0.4, process CPU 11.5; page fault
+[dm] [longframe] frame 5 (1.88 s) whole frame 33.3 ms, submit+present 0.0 ms, GPU 0.5 ms (busy; span 0.5 ms, 0.0 waiting for the recording); new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590614041112717; waits: GPU fences 0.0, acquire 0.0; this thread's CPU 0.3, process CPU 12.0; page fault
+[dm] [longframe] frame 6 (1.92 s) whole frame 33.3 ms, submit+present 0.0 ms, GPU 0.6 ms (busy; span 0.6 ms, 0.0 waiting for the recording); new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590614074450217; waits: GPU fences 0.0, acquire 0.0; this thread's CPU 0.2, process CPU 4.9; page faults
+[dm] [longframe] frame 7 (1.95 s) whole frame 33.3 ms, submit+present 0.0 ms, GPU 0.5 ms (busy; span 0.5 ms, 0.0 waiting for the recording); new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; draws with a hybrid pipeline 0; frame_end_ns=590614107778967; waits: GPU fences 0.0, acquire 0.0; this thread's CPU 0.2, process CPU 33.0; page fault
+[dm] [vk] fps: 28.6 game frames a second (34.9 ms), 28.6 presented
+[dm] [vk] Vulkan objects live (made in all): images 292 (413), image views 295 (405), buffers 61 (128), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 116 (205)
+[dm] [RED] movie: AVC has no SPS / PPS, no pictures
+[dm] [RED] nn::codec H.264: VideoToolbox could not decode a packet
+[dm] [RED] nn::codec H.264: VideoToolbox could not decode a packet
+[dm] [RED] nn::codec H.264: VideoToolbox could not decode a packet
+[dm] [RED] nn::codec H.264: VideoToolbox could not decode a packet
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2526.3 MiB (anon 1369.4, swap 12.3, GPU 860.6 MiB via cache allocation estimate), allocated cache 860.6 MiB, cap 1134.3 MiB, bound yes, 338.0 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2271.9 MiB (anon 1371.9, swap 12.3, GPU 603.6 MiB via cache allocation estimate), allocated cache 603.6 MiB, cap 1131.8 MiB, bound yes, 80.0 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 324 (445), image views 369 (479), buffers 62 (1932), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 110 (2010)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2274.7 MiB (anon 1374.8, swap 12.3, GPU 603.6 MiB via cache allocation estimate), allocated cache 603.6 MiB, cap 1128.9 MiB, bound yes, 78.1 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2301.7 MiB (anon 1377.7, swap 12.3, GPU 627.7 MiB via cache allocation estimate), allocated cache 627.7 MiB, cap 1126.0 MiB, bound yes, 80.4 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 406 (527), image views 455 (565), buffers 62 (3711), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 115 (3794)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2353.2 MiB (anon 1381.2, swap 12.3, GPU 675.7 MiB via cache allocation estimate), allocated cache 675.7 MiB, cap 1122.4 MiB, bound yes, 78.7 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2404.4 MiB (anon 1383.0, swap 12.3, GPU 725.0 MiB via cache allocation estimate), allocated cache 725.0 MiB, cap 1120.6 MiB, bound yes, 79.3 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 490 (611), image views 554 (664), buffers 62 (5470), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 128 (5566)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] RAM saver: budget 2800 MiB, total 2406.9 MiB (anon 1385.6, swap 12.3, GPU 725.0 MiB via cache allocation estimate), allocated cache 725.0 MiB, cap 1118.1 MiB, bound yes, 75.8 MiB free in blocks, drain freed 0.0 MiB of live images, saver evicted 0 images (0.0 MiB), 0 (0.0 MiB) made again within 1800 frames: kept until unused that long; the total counts 284.0 MiB of placed pools
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 521 (642), image views 640 (750), buffers 62 (7268), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 129 (7365)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 524 (645), image views 667 (777), buffers 62 (9070), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 131 (9169)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 525 (646), image views 668 (778), buffers 62 (10873), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 131 (10972)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented
+[dm] [vk] fps: 30.0 game frames a second (33.4 ms), 30.0 presented
+[dm] [vk] Vulkan objects live (made in all): images 526 (647), image views 669 (779), buffers 62 (12676), buffer views 0 (0), samplers 37 (37), pipelines 93 (93), shader modules 4 (150), descriptor pools 13 (13), command buffers 13 (13), memory allocations 132 (12776)
+[dm] [vk] fps: 30.0 game frames a second (33.3 ms), 30.0 presented

@@ -1,0 +1,8 @@
+[dm] build: commit a822b6636fe7, shader chain 2c5a035df550, profile 0400A58024718000
+[nxlaunch] [readiness] 0400A58024718000: PASS; Adreno (TM) 830, Vulkan 1.3.284; driver Qualcomm Technologies Inc. Adreno Vulkan Driver (Driver Build: 3967b80d3b, Ica4ce9bea6, 1770914544 Date: 02/12/26 Compiler Version: E031.47.18.49 Driver Branch:), driver ID 8, version 0x80320048, the system's driver; RAM 10.9 GiB, Android SDK 36
+[nxlaunch] GPU driver: system (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+[nxlaunch] [nxlaunch] settings: GPU driver system (default), Upscaler gsr2 (default), Frame rate cap unset (default), Keep GPU clock up off (default), Background pipelines on (default), Predict unseen pipelines off (default)
+[nxlaunch] [adv] DM_VK_CRASH_TRACE=1 (env.txt)
+[nxlaunch] [adv] DM_CTL=<path> (env.txt)
+[dm] DM_CTL: reading key presses and screenshot requests from <app-files>/dmctl.txt
+[dm] [vk] shader library <sd>/Games/Switch 2/0400A58024718000-work/android-pack/shaders/v-61b6cce413bc/dmsh_vk.lib: 74344 shaders, 100375 modules, 3242.5 MB (chain 2c5a035df550, Vulkan chain 61b6cce413bc, inputs e3ca3c4aff2f; 64-lane subgroups, storage buffers at 64)
