@@ -326,3 +326,37 @@ dependent work, so the precise isolated raw-load vs address-calc split still nee
 dump/instruction-level measurement. A `DM_VK_CRUMBS=2` New Game run also survived `X~4` and
 continued past frame 8101, supporting that the earlier X-skip hang was the intermittent
 loading hang rather than X itself.
+
+### Sustained run, lookup vs load, `RAWOFF_FLAT` proof, clean New Game (2026-12-24 ~14:00)
+
+- **21-minute Wrenwood sustained run (fixed save, final clean config):** 118 samples
+  (t=0–1251 s), 119 stats lines (frames 4672–16747). Battery 26.92→31.29 °C, gpuss zones
+  50.7/52.9/56.3/54.8 → 53.7/55.7/58.7/57.4 °C, ap-therm 35.5→38.8 °C; level 51→44 %.
+  FPS 10.65→9.66; frame p50 95.6→101.2 ms, p90 126.7→144.4; GPU p50 90.3→97.6,
+  p90 122.8→141.9 (~9–11 % drift over 21 min). No fence timeouts or OOM; RAM saver evicted
+  4321 images (1199 MiB) / remade 955 (356 MiB) cumulatively, working set 1067–1225 MiB.
+  1 ADPF `[RED]`, 105 GPU-wait-for-CPU `[RED]` lines (non-fatal; also seen in other runs).
+- **Raw lookup vs physical load (`HINTONLY`):** patched `dmsh_raw_find` to safe hint fast
+  path (`valid hint ? entry : 0`, search removed, all 462 physical loads kept). GPU warm
+  99.7 mean / 88.9 p50 / 134.1 p90 vs `W2` 95.5/90.5/113.4; `RAW`/`RAW2` remain
+  85.5/81.0/103.7 and 82.5/80.2/91.5. **Conclusion:** physical raw loads dominate, not the
+  table lookup/search. (An unsafe first hint patch hung; safe patch ran clean.)
+- **`DM_VK_RAWOFF_FLAT` offline golden proof:** interpreter compared original `LoadRawOff`
+  vs `vka_spv_rawoff_flat` over 380 cases per module (both entries, split/split_lo/r1
+  boundaries, both-true, OOB/sink nonzero bytes masked to 0, unaligned bases/offsets,
+  32-bit carries). All 10 matched modules from `dmsh_vk.lib` pass mode 1 380/380,
+  `spirv-val --target-env vulkan1.3` valid, flattened helper has one block/zero branches
+  and reads gmem entry-0 words 6/7. Mode 2 matches the documented h0-only oracle on
+  spot-checked modules. Permanent test: `dm/tools/tests/test_vka_rawoff_flat.py`.
+- **`RAWOFF_FLAT=1` device check:** flattened 7+ shaders with zero failures, screenshot
+  visually clean, but no performance win: GPU 102.2 mean / 88.7 p50 / 136.6 p90 vs W2
+  95.5/90.5/113.4 and 12 GPU-wait-for-CPU `[RED]` vs 0. Kept `DM_VK_RAWOFF_FLAT=0`.
+- **Clean New Game attempts (no CRUMBS, `6e9beab8951c1c7f:1`):** `ng1` auto-play survived
+  to frame 9121 (clean Wrenwood street, screenshot); `ng2` hung during loading at frame
+  3012 (77 draws / 13 clears, graceful device-lost exit); `ng3` sent `X~4` at frame 5401
+  and survived past the earlier frame-5551 hang point to frame 8461 (no hang marker). The
+  intermittent loading hang therefore remains (1 hang / 3 clean attempts).
+- **Open / blocked:** `ng4`/`ng5` and fresh W0/W0b baseline were not run because the server
+  rebooted and the Y700 disappeared from USB ADB (wireless ADB endpoint refused; device
+  still answers ping). Next: reconnect ADB, finish clean New Game sample and re-baseline,
+  then investigate the loading hang and the physical raw-load cost.

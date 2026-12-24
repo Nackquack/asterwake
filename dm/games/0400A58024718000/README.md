@@ -75,6 +75,25 @@ inventory), with **5/5 clean cold boots** on the final configuration.
   Raw global-memory loads dominate; texture/shuffle neutralization is small/noisy.
   New Game with `DM_VK_CRUMBS=2` also survived `X~4` (frame 8101+); the earlier X-skip
   hang is likely the intermittent loading hang.
+- **2026-12-24 sustained run, lookup/load split, `RAWOFF_FLAT` proof, clean New Game:**
+  - 21-minute fixed-save Wrenwood session (118 samples, frames 4672–16747): battery
+    26.9→31.3 °C, GPU zones 50–59 °C, no hang/fence timeouts; fps 10.65→9.66, frame p50
+    95.6→101.2 ms, GPU p50 90.3→97.6 ms (~9–11 % drift). Texture cache working set
+    ~1067–1225 MiB; evicted/remade grew to 4321 (1199 MiB) / 955 (356 MiB) without an FPS
+    cliff.
+  - `HINTONLY` raw-lookup fast-path ablation (keeps all physical loads, removes search):
+    GPU 99.7 ms mean / 88.9 p50 / 134.1 p90 vs `W2` 95.5/90.5/113.4 → the cost is the
+    physical raw-memory loads, not lookup/binary search.
+  - `DM_VK_RAWOFF_FLAT` proved offline: golden interpreter comparison (both entries,
+    boundaries, OOB/sink masking, unaligned/32-bit carries) 380/380 cases for all 10
+    matched modules from `dmsh_vk.lib` (acee/5662/e098 variants), `spirv-val` clean, new
+    unit test `dm/tools/tests/test_vka_rawoff_flat.py`. Single device check `RAWOFF1`
+    rendered cleanly but was not faster (GPU 102.2/88.7/136.6 vs 95.5/90.5/113.4, 12
+    GPU-wait `[RED]` lines) → kept `RAWOFF_FLAT=0`.
+  - Clean New Game attempts without breadcrumbs (`6e9beab8:1`): `ng1` auto-play survived
+    to frame 9121 (clean Wrenwood street screenshot); `ng2` hung during loading at frame
+    3012 (77 draws, 13 clears); `ng3` sent `X~4` at frame 5401 and survived past frame 5551
+    to 8461. Intermittent loading hang remains (1/3 clean attempts).
 - **Full handoff, fix list, and open work:** [COMMUNITY_HANDOFF.md](../../../COMMUNITY_HANDOFF.md).
 
 ## Shaders
