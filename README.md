@@ -98,3 +98,12 @@ Wrenwood ablations:
   `DM_VK_SPV_OVERRIDE`). Screenshots: `W0.webp`, `S2.webp`, `MEM.webp`, `SKIPACEE.webp`,
   `CONSTACEE2.webp`, `crash-dialog-20261224.webp`.
 - Full details: `session-notes/SESSION_NOTES_20261224.md`.
+
+### Follow-up stability note (2026-12-24)
+
+`newgame_autoplay_success_20261224.log.gz` shows the one successful New Game auto-play to
+controllable Wrenwood with `6e9beab8951c1c7f:1`. Two later runs with the same cap hung earlier
+(`newgame_crash_trace_113221.log.gz`, `newgame_pso_async0_113602.log.gz`); crash tracing was
+inconclusive and `PSO_ASYNC=0` did not help. `newgame_autoplay_gameplay_20261224.webp` is the
+gameplay screenshot; details in `session-notes/SESSION_NOTES_20261224.md`.
+

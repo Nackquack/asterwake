@@ -109,3 +109,32 @@ Final env additions vs 2026-12-23: `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`,
 `DM_VK_CS_CAP_GROUPS=8`, `DM_VK_CS_COHERENT=1`, `DM_GRAPHICS_SCALE=1`,
 `DM_VK_RAM_BUDGET_MB=5000`, `DM_VK_RAM_SAVER_KEEP_FRAMES=120`, `DM_VK_QUAD_BFLY=0`,
 no `DM_LSFG`.
+
+## 5. Follow-up stability attempt (X-skip hang) — 2026-12-24 ~10:30–10:40
+
+- **Normal New Game path (no X-skip) proved once end to end:** with `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`,
+  `DM_VK_CRASH_TRACE=1` and the rest of the final config, New Game auto-played through
+  the initial video, opening cutscenes and Wrenwood street cutscene into **controllable
+  Wrenwood gameplay** ("Move" prompt, 11 fps, GPU 80 ms, 27 °C, battery 15%). Log
+  `logs/newgame_autoplay_success_20261224.log` (1 `[RED]`, the ADPF warning), screenshot
+  `screenshots/newgame_autoplay_gameplay_20261224.png`.
+- **The X-skip hang could not be reached again:** two fresh New Game attempts with the same
+  cap died before the Wrenwood cutscene:
+  - `DM_VK_CRASH_TRACE=1` run (`logs/newgame_crash_trace_113221.log`): GPU hang at frame
+    2797 (75 draws / 13 clears), during heavy `vk-psoasync` pipeline compilation
+    (frames 2648–2788). Crash trace was inconclusive: last confirmed marker frame 2281
+    (compute `98ab59366959fca7`), 52 unobserved markers (frame 2282 compute
+    `52b1e1910b9bc481`/`a6536de1c654d0a3`), 348,378 markers omitted across the run;
+    "unconfirmed work does not identify a faulting command".
+  - `DM_VK_PSO_ASYNC=0` + crash trace (`logs/newgame_pso_async0_113602.log`): GPU hang even
+    earlier at frame 2241 (82 draws / 13 clears); last confirmed compute marker frame 2124
+    (`536fff9824281876`), 354 unobserved, 81,977 omitted. **Async pipeline compilation is
+    not the cause.**
+- **Conclusion:** `6e9beab8951c1c7f:1` is a partial/intermittent workaround, not a reliable
+  fix for the New Game hangs; the X-skip hang remains unreproduced and uninvestigated.
+  Possible next step: bisect the loading compute shaders via `DM_VK_DISPATCH_SKIP_KEY` or
+  `DM_VK_CRUMBS=2` on a fresh run once the device has charge, and test whether the hang is
+  in a compute dispatch or the 75–82 draw graphics submission.
+- Device left force-stopped; env cleaned (removed `DM_VK_CRASH_TRACE`, `DM_VK_PSO_ASYNC`,
+  live dispatch/profiling overrides), final snapshot `envs/env-final-20261224.txt`.
+  Battery 14% and charging on USB.
