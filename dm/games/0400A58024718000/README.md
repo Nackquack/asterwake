@@ -59,6 +59,14 @@ inventory), with **5/5 clean cold boots** on the final configuration.
   - Still open: pressing X to skip the long opening cutscene hung at frame 5551 (240-draw
     submission); thermal measurements on short runs were 25.5–29.1 °C battery (41.8–45.3 °C
     sysfs zones), no sustained-session thermal test yet.
+
+- **2026-12-24 follow-up (stability):** New Game auto-played through the opening to
+  controllable Wrenwood once (`newgame_autoplay_success_20261224.log`, 1 `[RED]`), but two
+  further fresh New Game runs with the same `6e9beab8951c1c7f:1` cap hung before the cutscene
+  (frames 2797 and 2241). Crash trace markers were too sparse to name the faulting command
+  (348k/82k omitted); `DM_VK_PSO_ASYNC=0` did not help (hung earlier). The X-skip hang at
+  frame 5551 could not be reproduced because those runs died earlier. So `6e9beab8:1` is a
+  partial workaround, not a complete fix; the New Game loading hang remains intermittent.
 - **Full handoff, fix list, and open work:** [COMMUNITY_HANDOFF.md](../../../COMMUNITY_HANDOFF.md).
 
 ## Shaders

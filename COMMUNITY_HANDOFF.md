@@ -292,3 +292,14 @@ state and the help wanted (it can be posted as an issue or discussion on the ups
   runs; no sustained-session thermal test.
 - **Fork updates:** `y700-requiem` now includes the per-key compute cap commit; the 2026-12-24
   session notes and new benchmark logs/screenshots were added to `y700-evidence`.
+
+### Stability follow-up (2026-12-24 ~10:40)
+
+- New Game auto-play reached controllable Wrenwood once with `6e9beab8951c1c7f:1`
+  (`newgame_autoplay_success_20261224.log`, 1 `[RED]`), but two later fresh runs with the same
+  cap hung before the cutscene (frames 2797 and 2241). `DM_VK_CRASH_TRACE=1` produced only
+  sparse confirmed markers (348,378 / 81,977 omitted; "unconfirmed work does not identify a
+  faulting command"); `DM_VK_PSO_ASYNC=0` did not avoid the hang. The X-skip hang (frame 5551)
+  could not be reproduced because those runs died earlier. `6e9beab8:1` is therefore a partial
+  workaround, not a proven fix; the New Game loading hang is still intermittent and needs a
+  fresh crash-capture/bisect run.
