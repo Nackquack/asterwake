@@ -81,3 +81,20 @@ Then inspect the logs with `scripts/parse_split.py` (shape comparisons),
 
 See [`COMMUNITY_POST.md`](https://github.com/Nackquack/asterwake/blob/y700-requiem/COMMUNITY_POST.md)
 for a ready-to-post summary.
+
+## 2026-12-24 update
+
+New material covers the New Game initial-video crash investigation and the anchored
+Wrenwood ablations:
+
+- **New Game hang:** `logs/crash_20261224-090919.log.gz`,
+  `logs/crash_20261224-091547-newgame.log.gz`, `logs/newgame_cap4_hang_095843.log.gz`,
+  `logs/newgame_cap1_hang_100129.log.gz`; fix is `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`
+  (per-key compute cap), other shaders stay at cap 8.
+- **Benchmarks:** `logs/W0.log.gz` / `W0b.log.gz` (baseline, two runs),
+  `S2.log.gz` / `S2b.log.gz` (`DM_GRAPHICS_SCALE=2`), `MEM.log.gz` / `MEM2.log.gz`
+  (`RAM_BUDGET_MB=6000, KEEP_FRAMES=600`), `SKIPACEE.log.gz` (skip the 121 `acee…`
+  draws), `CONSTACEE2.log.gz` (`acee` replaced by constant-colour SPIR-V via
+  `DM_VK_SPV_OVERRIDE`). Screenshots: `W0.webp`, `S2.webp`, `MEM.webp`, `SKIPACEE.webp`,
+  `CONSTACEE2.webp`, `crash-dialog-20261224.webp`.
+- Full details: `session-notes/SESSION_NOTES_20261224.md`.
