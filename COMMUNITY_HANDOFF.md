@@ -1,4 +1,4 @@
-# Resident Evil Requiem on Android / Turnip — Y700 working state (2026-12-23)
+# Resident Evil Requiem on Android / Turnip — Y700 working state (2026-12-24)
 
 This document is the starting point for anyone picking up the Resident Evil Requiem
 (`0400A58024718000`) Android port on the Adreno 830 / Turnip path. It describes a **working
@@ -20,24 +20,34 @@ this file explains what is in the branch, what was measured, and where help is n
 
 ## Where help is needed most (ranked)
 
-1. **Wrenwood Street performance.** The street scene runs at roughly **10–13 fps native**
-   (GPU ~80–95 ms at `512×288 → 1024×576`), dominated by the `acee113d1dc7611a` G-buffer
-   material pass (~50–95 ms over ~1,000 draws, 0.05–0.11 ms per draw; run-to-run thermal
-   drift is large). The next area (forklift crime scene) is much lighter and holds 30 fps.
-   Open lead: determine how much of the `acee` pass is Turnip shader execution versus
-   draw/state/bandwidth overhead (constant-colour ablation, bindless sampling, raw-load
-   attribution), and improve that. Do not trust single-run timings: use the benchmark
-   protocol below.
-2. **Validation beyond the forklift crime scene.** The next gameplay area renders and is
-   playable (inventory, HUD, 30 fps), but later scenes/cutscenes have not been walked.
+1. **Wrenwood Street performance — physical raw global-memory loads in `acee113d1dc7611a`.**
+   The street scene runs at roughly **10–13 fps native** (GPU ~80–105 ms at
+   `512×288 → 1024×576`), while the next area (forklift crime scene) holds 30 fps (~29 ms GPU).
+   Controlled SPIR-V ablations on 2026-12-24 ruled out draw/PSO/state overhead, bindless
+   texture ops (`TEX`), subgroup shuffles (`SHFL`), and the `dmsh_raw_find` table search
+   (`HINTONLY`), isolating the cost to the **462 physical `OpLoad` calls in raw-load helper
+   `%149`** (`RAW`/`RAW2` recovered ~10–13 ms mean, matching constant-colour and draw-skip).
+   Flattening `LoadRawOff` (`DM_VK_RAWOFF_FLAT=1`) was proved exact offline but gave no
+   speedup on device. Next step: inspect Turnip/ir3 codegen on `acee` (register spills,
+   physical storage buffer lowering, load coalescing/promotion) and package an upstream
+   Turnip/Mesa report if it is an ir3 codegen issue. Do not trust single-run timings: use the
+   benchmark protocol below.
+2. **Intermittent New Game loading GPU hang.** A new persistent compute shader
+   `6e9beab8951c1c7f` (`cs_sdf.bin` var37) deadlocked New Game at 128 and 8 workgroups;
+   `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1` gets New Game through the initial video and opening
+   cutscenes into controllable Wrenwood (both auto-play and `X~4` skip verified), but an
+   intermittent loading hang remains (**1 of 3 clean runs** hung at frame 3012; earlier
+   `CRASH_TRACE` / `PSO_ASYNC=0` runs hung at frames 2797 / 2241). Needs targeted
+   dispatch/draw bisection.
 3. **The QuadSwap rewrite semantic bug.** `DM_VK_QUAD_BFLY=1` (the code default on Turnip)
    speeds up a small 18-draw G-buffer pass by ~25 % and slows the big material pass, and in
    the current tree it **hangs the GPU in the first story cutscene** (4/4 sessions with it
    on, 0 with it off). The final configuration runs `DM_VK_QUAD_BFLY=0`. Naming the
    cutscene shader and fixing or correcting the rewrite would let it be revisited.
-4. **Upstream Turnip / Mesa issue package.** If the `acee` cost is shader-compilation or
-   ir3 codegen (register spills, loop/divergence lowering), an upstream report with the SPV
-   module and driver version would be valuable. See "Open questions" below.
+4. **Validation beyond the forklift crime scene.** The next gameplay area renders and is
+   playable (inventory, HUD, 30 fps), and a 21-minute sustained Wrenwood run stayed stable
+   (battery 26.9→31.3 °C, ~9–11 % thermal/clock drift, no OOM/hang), but later areas and
+   cutscenes have not been walked.
 
 ## Validated behaviour (final configuration)
 
@@ -49,11 +59,15 @@ this file explains what is in the branch, what was measured, and where help is n
   render 200+ frames with no device-lost, GPU hang, SIGSEGV, SIGABRT, OOM, mesh-arena
   overflow or shader skip. The only recurring `[RED]` line is the known non-fatal
   `ADPF graphics pipeline session … not made (16): a plain one`.
-- **Long sessions:** 16 walking rounds in one session (to frame 13,381) and a second session
-  through the cutscene into the forklift area completed with a single `[RED]` (the ADPF line)
-  and no hangs.
-- **No GPU hangs at loading:** earlier fixes eliminated the load-screen hangs from the
-  sparse pool/AB-BA deadlock and persistent-compute issues.
+- **Long / sustained sessions:** 16 walking rounds in one session (to frame 13,381), a second
+  session through the cutscene into the forklift area (30 fps / ~29 ms GPU), and a **21-minute
+  sustained Wrenwood session** (118 samples, frames 4672–16747, battery 26.9→31.3 °C, GPU
+  zones 50–59 °C, ~9–11 % drift) all completed with no fence timeouts, hangs, or OOMs.
+- **Loading / New Game hangs:** earlier fixes eliminated Continue load-screen hangs from the
+  sparse pool/AB-BA deadlock and persistent-compute issues. On New Game,
+  `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1` bypasses the deterministic `cs_sdf` hang and reaches
+  controllable Wrenwood (verified with auto-play and `X~4` skip), though an intermittent
+  loading hang still occurs (1/3 clean attempts; see 2026-12-24 updates below).
 - **Frame generation:** LSFG 2× (`DM_LSFG=1`) works; on the street anchor it reported
   **13.1 game fps / 17.8 presented fps**, present latency p50/p90 **101.5 / 123.2 ms**
   versus **11.5 fps** native and **85.5 / 129.1 ms** without it. Title/menus go 30 → 60
@@ -88,13 +102,14 @@ DM_VK_QUAD_LOG=0
 DM_VK_RAWOFF_FLAT=0
 DM_VK_CS_COHERENT=1
 DM_VK_CS_CAP_GROUPS=8
+DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1
 DM_VK_ADPF_SPAN_ANY=1
 DM_VK_REPLAY_HOT=1
 DM_VK_PUSH_DELTA=1
 DM_VK_GPUPROF=60
 DM_VK_SPARSE_BUF=1
-DM_LSFG=1
 DM_LOG=shader
+# Optional: DM_LSFG=1 (2x frame generation; off for benchmark measurements)
 ```
 
 `DM_VK_DRIVER` points at the custom Turnip driver directory on the device. The profile's
@@ -125,11 +140,13 @@ translator fixes — upstreaming them needs the usual Ryujinx bump / shader-impa
    handling, `nvn_sparse_read`/`vka_buffer_run` routing, `NVN_STORAGE_CLASS_BUFFER` mappings,
    and `DM_VK_SPARSE_BUF=1` hardware sparse-residency aliased `VkBuffer` backing.
    `DM_VK_UNPLACE_SPARSE=0` and `DM_VK_UNPLACE_FILE=0` are the tested settings.
-4. **Persistent-thread compute deadlocks / shader skipping.**
+4. **Persistent-thread compute deadlocks / per-shader cap.**
    `vka_spvpatch.c/.h`, `vka_shader.c`, `vka_draw.c`, `vka.h`, `vka_switches.h`: automatic
    detection of atomic-loop persistent-thread compute shaders, `DM_VK_CS_COHERENT=1` on their
-   atomic SSBOs, and `DM_VK_CS_CAP_GROUPS=8` (RE Engine dispatches 128 workgroups of
-   work-stealing culling kernels that deadlock on Adreno 830 at 16 resident groups).
+   atomic SSBOs, `DM_VK_CS_CAP_GROUPS=8` (RE Engine dispatches 128 workgroups of
+   work-stealing culling kernels that deadlock on Adreno 830 at 16 resident groups), and
+   per-shader override `DM_VK_CS_CAP_KEY=<hex>:<n>` (`6e9beab8951c1c7f:1` for New Game's
+   `cs_sdf.bin` var37) plus diagnostic `DM_VK_CS_CAP_EXEMPT=<hex>[,…]`.
 5. **Three Ampere mesh-shader translator bugs (missing asphalt/sidewalks/car shells).**
    `dm/third_party/ryujinx/.../InstEmitAmpereMesh.cs`, `CodeGenContext.cs`, `Instructions.cs`,
    `SpirvMeshEntry.cs`, plus `InstEmitAmpere.cs`: (a) the vertex-plane store branch needed the
@@ -157,8 +174,10 @@ translator fixes — upstreaming them needs the usual Ryujinx bump / shader-impa
    host platform hooks, and frame-generation library discovery.
 9. **KPKA hash-table support in `dm/gfx/tools/shader_split.py`** for RE Engine patch PAKs
    (`patch_002`–`patch_006`, KPKA 4.2 feature bit `0x40`).
-10. **Switches/docs:** `docs/env_switches.tsv`, `docs/advanced_settings.tsv`,
-    `docs/agents/symptoms.md`, `docs/reference/shaders.md`.
+10. **Switches/docs/tests:** `docs/env_switches.tsv`, `docs/advanced_settings.tsv`,
+    `docs/agents/symptoms.md`, `docs/reference/shaders.md`, and the permanent golden
+    regression test `dm/tools/tests/test_vka_rawoff_flat.py` verifying branchless
+    `vka_spv_rawoff_flat` semantics (modes 1 and 2).
 
 ## Drivers tested
 
@@ -177,11 +196,20 @@ translator fixes — upstreaming them needs the usual Ryujinx bump / shader-impa
 
 ## Open questions / evidence to escalate
 
-- **`acee113d1dc7611a` pass cost on Turnip.** The pass has ~1,000 draws and is the whole
-  difference between ~10 fps on Wrenwood and the 30 fps seen in the next area. A controlled
-  ablation (same draws/state, constant-colour pixel shader; then bindless vs raw-load
-  variants) is the recommended next step. The Mac runs the same scene at 50–60 fps, so this
-  is a Turnip codegen or fill/bandwidth issue, not inherent to the game.
+- **`acee113d1dc7611a` physical raw-load cost on Turnip.** The 2026-12-24 ablation suite
+  settled the attribution: skipping `acee` draws, constant-colour SPIR-V override, and
+  neutralizing raw-load helper `%149` (`RAW`/`RAW2`) all recover ~10–15 ms, whereas
+  neutralizing bindless texture ops (`TEX`), subgroup shuffles (`SHFL`), or the
+  `dmsh_raw_find` search fallback (`HINTONLY`) do not, and `DM_VK_RAWOFF_FLAT=1` gave no
+  speedup. The Mac runs the same scene at 50–60 fps, so this points to Turnip/ir3 codegen or
+  physical-storage-buffer load/spill overhead inside `acee` (caveat: replacing `%149`'s return
+  with a constant allows compiler DCE of dependent work, so an ir3 disassembly / spill check
+  is the clean next step for an upstream Turnip/Mesa report).
+- **Intermittent New Game loading hang.** Even with `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`, 1/3
+  clean New Game runs still hung during loading (frame 3012, 77 draws / 13 clears; earlier
+  `CRASH_TRACE` / `PSO_ASYNC=0` runs hung at frames 2797 / 2241). `DM_VK_PSO_ASYNC=0` did not
+  avoid it, and `DM_VK_CRASH_TRACE=1` omitted too many markers to identify a faulting command.
+  Needs targeted compute-dispatch / draw bisection.
 - **Cutscene GPU hang with QuadSwap.** With `DM_VK_QUAD_BFLY=1`, the first story cutscene
   hangs the GPU 4/4; with `0` it passes. The hang is a device-lost after the safety valve
   repeatedly releases a parked queue (`GPU wait parked queue ... its producer did not come`),
@@ -247,13 +275,14 @@ export ANDROID_HOME="$HOME/Android/Sdk" ANDROID_SDK_ROOT="$HOME/Android/Sdk" \
 | Persistent compute / shader patches | `dm/gfx/vk_android/{vka_spvpatch.c,vka_spvpatch.h,vka_spv_bcast.c,vka_shader.c,vka_switches.h,vka_ctl.c}` |
 | Translator (vendored Ryujinx) | `dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/**/{GlobalToStorage.cs,ResourceManager.cs,InstEmitAmpereMesh.cs,InstEmitAmpere.cs,SpirvMeshEntry.cs,CodeGenContext.cs,Instructions.cs}` |
 | Host / platform / video | `dm/host/{hle_codec_video.c,hle_svc.c,plat/movie_avc_android.c,plat/plat_android.c}`, `android/app/src/main/java/dev/nxnative/android/Lsfg.java` |
-| Tools / docs / profile | `dm/gfx/tools/shader_split.py`, `docs/{env_switches.tsv,advanced_settings.tsv,reference/shaders.md,agents/symptoms.md}`, `dm/games/0400A58024718000/**` |
+| Tools / docs / tests / profile | `dm/gfx/tools/shader_split.py`, `dm/tools/tests/test_vka_rawoff_flat.py`, `docs/{env_switches.tsv,advanced_settings.tsv,reference/shaders.md,agents/symptoms.md}`, `dm/games/0400A58024718000/**` |
 
 ## Evidence archive
 
-The sanitized validation material (session notes for 2026-12-21 through 2026-12-23, every
-`env` used, gzipped full logs, WebP screenshots, analysis notes and the benchmark/play
-scripts) lives on the fork's evidence branch:
+The sanitized validation material (session notes for 2026-12-21 through 2026-12-24, every
+`env` used, 139 gzipped full logs, 224 WebP screenshots, sustained thermal/memory TSVs,
+golden `RAWOFF_FLAT` output, analysis notes and the benchmark/play/New-Game scripts) lives on
+the fork's evidence branch:
 <https://github.com/Nackquack/asterwake/tree/y700-evidence>
 
 Start with `README.md` there. The branch has no game files or keys; author local paths,

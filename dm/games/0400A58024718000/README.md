@@ -32,10 +32,10 @@ inventory), with **5/5 clean cold boots** on the final configuration.
 - **Final settings:** `DM_VK_QUAD_BFLY=0` (the QuadSwap rewrite hangs the first cutscene 4/4;
   see [Quad entry](../../../docs/reference/shaders.md#quad-butterfly-shuffles-rewritten-as-quad-swaps-a-win-in-few-site-shaders-a-loss-in-many-site-ones)),
   `DM_VK_MESH=1`, `DM_VK_SPARSE_BUF=1`, `DM_VK_CS_COHERENT=1`, `DM_VK_CS_CAP_GROUPS=8`,
-  `DM_VK_HALF_BCAST=241`, `DM_VK_RAWOFF_FLAT=0`, `DM_GRAPHICS_SCALE=1`, `DM_VK_TEX_SOFT=0`,
-  `DM_VK_DLSS=4`, `DM_VK_PRESENT_SCALE=sgsr1`. `DM_LSFG=1` (2×) is optional (13.1 game /
-  17.8 presented fps on the street anchor, p50/p90 present latency 101.5/123.2 ms, versus
-  11.5 fps / 85.5/129.1 ms without).
+  `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`, `DM_VK_HALF_BCAST=241`, `DM_VK_RAWOFF_FLAT=0`,
+  `DM_GRAPHICS_SCALE=1`, `DM_VK_TEX_SOFT=0`, `DM_VK_DLSS=4`, `DM_VK_PRESENT_SCALE=sgsr1`.
+  `DM_LSFG=1` (2×) is optional (13.1 game / 17.8 presented fps on the street anchor, p50/p90
+  present latency 101.5/123.2 ms, versus 11.5 fps / 85.5/129.1 ms without).
 - **Performance:** Wrenwood Street ~10–13 fps native (GPU ~80–95 ms at 512×288 → 1024×576),
   dominated by the `acee113d1dc7611a` material pass; the next area holds the 30 fps cap at
   ~29 ms GPU.
