@@ -88,8 +88,8 @@ New material covers the New Game initial-video crash investigation and the ancho
 Wrenwood ablations:
 
 - **New Game hang:** `logs/crash_20261224-090919.log.gz`,
-  `logs/crash_20261224-091547-newgame.log.gz`, `logs/newgame_cap4_hang_095843.log.gz`,
-  `logs/newgame_cap1_hang_100129.log.gz`; fix is `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`
+  `logs/crash_20261224-091547-newgame.log.gz`,
+  `logs/newgame_cap1_hang_100129.log.gz`; workaround is `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`
   (per-key compute cap), other shaders stay at cap 8.
 - **Benchmarks:** `logs/W0.log.gz` / `W0b.log.gz` (baseline, two runs),
   `S2.log.gz` / `S2b.log.gz` (`DM_GRAPHICS_SCALE=2`), `MEM.log.gz` / `MEM2.log.gz`
