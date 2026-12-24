@@ -3,8 +3,7 @@
 Suggested target: upstream `Link-248/asterwake` issue (Question / development topic template)
 or a Discussion. Title idea:
 
-**Resident Evil Requiem (0400A58024718000) on Adreno 830 / Turnip: Wrenwood Street renders and
-plays through the first cutscene; need help with the `acee113d1dc7611a` pass and later scenes**
+**Resident Evil Requiem (0400A58024718000) on Adreno 830 / Turnip: Y700 bring-up (Wrenwood Street + first cutscenes working) — branch, evidence and open work handed over**
 
 ---
 
@@ -19,6 +18,15 @@ and everything measured are in my fork:
   (based on upstream `main` `d9d6cf75`)
 - **Read first — full handoff:** https://github.com/Nackquack/asterwake/blob/y700-requiem/COMMUNITY_HANDOFF.md
 - **Evidence archive (logs, screenshots, envs, notes, scripts):** https://github.com/Nackquack/asterwake/tree/y700-evidence
+
+**Handover note:** I am not a developer — this was brought up almost entirely through AI coding
+agents guided by testing on my own phone and dump — and I have taken it as far as I can on my
+own. I am handing the work over: the branch, handoff, evidence and scripts are yours to use,
+split, rewrite or adopt however is useful. I can answer questions about what was tested and
+how, re-run experiments on the Y700, and open smaller source-only PRs for whichever parts a
+maintainer wants to take. I am not expecting anyone to review this whole branch at once; I
+mostly need someone more skilled to take it from "runs through the first area on Turnip" to
+something maintainable and fast.
 
 ### Where it is now
 
@@ -80,3 +88,6 @@ first story cutscene **hangs the GPU** (4/4 sessions on, 0 with it off).
 - The evidence branch has sanitized session notes, all `env` files, gzipped full logs, WebP
   screenshots, benchmark scripts and analysis notes. No game files, keys or dump links are
   included.
+- If this belongs in smaller pieces: the translator fixes, the Android replay fixes, the host
+  platform fixes and the Requiem profile/docs can be split; the vendored `dm/third_party/ryujinx`
+  changes need the project's normal vendor-bump route rather than a direct PR.
