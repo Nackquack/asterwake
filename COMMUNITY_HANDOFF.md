@@ -303,3 +303,26 @@ state and the help wanted (it can be posted as an issue or discussion on the ups
   could not be reproduced because those runs died earlier. `6e9beab8:1` is therefore a partial
   workaround, not a proven fix; the New Game loading hang is still intermittent and needs a
   fresh crash-capture/bisect run.
+
+### Selective `acee113d1dc7611a` ablations (2026-12-24 ~13:20)
+
+Patched all 3 library variants of `acee113d1dc7611a` with `spirv-val`-valid SPIR-V and
+loaded each via `DM_VK_SPV_OVERRIDE` on the fixed-save anchor benchmark:
+
+| Patch | warm mean ms | p50 | p90 |
+|---|---:|---:|---:|
+| baseline repeat `W2` | 95.5 | 90.5 | 113.4 |
+| `TEX` (29 image sample/fetch → null) | 93.9 | 89.0 | 119.8 |
+| `SHFL` (2 shuffle helpers → input copy) | 92.8 | 86.0 | 117.7 |
+| `RAW` (raw-load helper→null, 2 runs) | 85.5 / 82.5 | 81.0 / 80.2 | 103.7 / 91.5 |
+| constant-colour (all outputs → 1.0) | 88.5 | 84.5 | 104.9 |
+| skip the 121 `acee` draws | 88.3 | 81.7 | 104.0 |
+
+**Conclusion:** the raw global-memory load path is the dominant single class; texture and
+shuffle neutralization is small/noisy. Next performance work should inspect/repair the
+raw-load path (address lookup, coalescing, spilling, and exact-semantics tests before any
+`RAWOFF_FLAT` use). Caveat: replacing a helper result with a constant lets the compiler DCE
+dependent work, so the precise isolated raw-load vs address-calc split still needs a shader
+dump/instruction-level measurement. A `DM_VK_CRUMBS=2` New Game run also survived `X~4` and
+continued past frame 8101, supporting that the earlier X-skip hang was the intermittent
+loading hang rather than X itself.

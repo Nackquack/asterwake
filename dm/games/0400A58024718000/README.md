@@ -67,6 +67,14 @@ inventory), with **5/5 clean cold boots** on the final configuration.
   (348k/82k omitted); `DM_VK_PSO_ASYNC=0` did not help (hung earlier). The X-skip hang at
   frame 5551 could not be reproduced because those runs died earlier. So `6e9beab8:1` is a
   partial workaround, not a complete fix; the New Game loading hang remains intermittent.
+- **2026-12-24 selective `acee` ablations (fixed-save anchor, warm mean/p50/p90 ms):**
+  baseline repeat `W2` 95.5/90.5/113.4; `TEX` (29 image sample/fetch results → null)
+  93.9/89.0/119.8; `SHFL` (2 shuffle helpers `%152`/`%153` → input value) 92.8/86.0/117.7;
+  `RAW` (raw-load helper `%149` physical load → null, repeated) 85.5/81.0/103.7 and
+  82.5/80.2/91.5; constant-colour 88.5/84.5/104.9; skip-`acee`-draws 88.3/81.7/104.0.
+  Raw global-memory loads dominate; texture/shuffle neutralization is small/noisy.
+  New Game with `DM_VK_CRUMBS=2` also survived `X~4` (frame 8101+); the earlier X-skip
+  hang is likely the intermittent loading hang.
 - **Full handoff, fix list, and open work:** [COMMUNITY_HANDOFF.md](../../../COMMUNITY_HANDOFF.md).
 
 ## Shaders
