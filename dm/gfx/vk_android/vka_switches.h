@@ -90,6 +90,8 @@
     X(DM_VK_CRUMBS,              VKS_AT_USE, restart, sync, "", 0, "=<level>: GPU breadcrumbs: the GPU writes a number into host memory at each part's start and end of a...") \
     X(DM_VK_CS_ASYNC,            1, live, pso, "", 0, "0: the frame waits for a compute pipeline a dispatch needs; 1 a compute pipeline the map lacks is made on the...") \
     X(DM_VK_CS_CAP_GROUPS,       V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 8 : 0, live, draw, "", 0, "=<n>: cap X workgroup count on persistent-thread spinlock compute shaders (0 = off; default 8 on Turnip)") \
+    X(DM_VK_CS_CAP_EXEMPT,       VKS_AT_USE, live, draw, "", 0, "=<hex key>[,…]: persistent compute shaders whose dispatches keep their own group count (DM_VK_CS_CAP_GROUPS does not cap them)") \
+    X(DM_VK_CS_CAP_KEY,          VKS_AT_USE, live, draw, "", 0, "=<hex key>:<n>[,…]: per-shader workgroup cap for persistent compute shaders, overriding DM_VK_CS_CAP_GROUPS for those keys") \
     X(DM_VK_CS_COHERENT,         V.driver_id == VK_DRIVER_ID_MESA_TURNIP, restart, shader, "", 0, "1: decorate atomic SSBOs with Coherent in compute SPIR-V modules (default 1 on Turnip)") \
     X(DM_VK_CS_SHARED_OVER,      0, live, shader, "", 0, "1: makes compute programs whose shared memory exceeds the device's maxComputeSharedMemorySize anyway (by...") \
     X(DM_VK_CS_WAIT_MS,          150, live, pso, "", 0, "=<ms>: how long a dispatch waits for a compute pipeline that neither the map nor the pipeline cache has...") \

@@ -42,6 +42,23 @@ inventory), with **5/5 clean cold boots** on the final configuration.
 - **Other drivers:** Banners A8xx r4 renders correctly at the same speed as V41 but hung on
   2/5 cold boots; ARMSX2 axfl3-012 is faster but skips native mesh draws and its mesh-emulation
   path skips 16 shaders on `output built-in 7` (PrimitiveId).
+
+- **2026-12-24 — New Game hang and anchored ablations:**
+  - New Game (initial video path) hung on a new persistent compute shader `6e9beab8951c1c7f`
+    (`cs_sdf.bin` var37) at 128 and 8 workgroups; `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1`
+    gets through the initial video/opening cutscenes to the Wrenwood street cutscene. The
+    other five persistent compute shaders stay at `DM_VK_CS_CAP_GROUPS=8`. Skipping the shader
+    avoids the hang but corrupts street rendering.
+  - Fixed-save anchored Wrenwood benchmarks (2 runs each): baseline warm mean 102.9 ms
+    (p50 96.5, p90 138.3); `DM_GRAPHICS_SCALE=2` 88.45 ms (p50 84.75, p90 114.35, ~14 % faster
+    but visibly softer → keep scale 1); `RAM_BUDGET_MB=6000, KEEP_FRAMES=600` reduced image
+    evictions/rebuilds (made-again 122 vs 334 avg) but did not improve frame time → reverted
+    to 5000/120; skipping the 121 `acee113d1dc7611a` draws per frame cuts to 88.3 ms (p50 81.7),
+    and replacing `acee` with a constant-colour shader via `DM_VK_SPV_OVERRIDE` gives 88.5 ms
+    (p50 84.5, p90 104.9) → the cost is `acee` pixel-shader execution, not draw/state overhead.
+  - Still open: pressing X to skip the long opening cutscene hung at frame 5551 (240-draw
+    submission); thermal measurements on short runs were 25.5–29.1 °C battery (41.8–45.3 °C
+    sysfs zones), no sustained-session thermal test yet.
 - **Full handoff, fix list, and open work:** [COMMUNITY_HANDOFF.md](../../../COMMUNITY_HANDOFF.md).
 
 ## Shaders

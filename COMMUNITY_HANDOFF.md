@@ -263,3 +263,32 @@ raw file.
 
 See also [COMMUNITY_POST.md](COMMUNITY_POST.md) for a ready-to-post summary of the current
 state and the help wanted (it can be posted as an issue or discussion on the upstream).
+
+## Update 2026-12-24: New Game hang and anchored ablations
+
+- **New Game / initial-video GPU hang:** a new compute shader `6e9beab8951c1c7f`
+  (`cs_sdf.bin`, SDF var37) deadlocks on Turnip at both 128 and 8 workgroups; the cap log's
+  16-line budget hid that its cap was applied. `DM_VK_CS_CAP_KEY=6e9beab8951c1c7f:1` (new
+  per-shader cap override) lets New Game play through the initial video and opening cutscenes
+  to the Wrenwood cutscene with correct rendering; skipping it prevents the hang but corrupts
+  the street. The other five persistent compute shaders remain at cap 8. New diagnostic switch
+  `DM_VK_CS_CAP_EXEMPT=<hex>[,…]` leaves selected shaders uncapped.
+- **Still open:** pressing X to skip the long opening cutscene after ~5 minutes hung the GPU at
+  frame 5551 (a 240-draw, 8-clear submission). The opening cutscene otherwise auto-plays; New
+  Game to controllable gameplay is not yet validated end to end.
+- **Wrenwood anchored benchmarks (fixed save + anchor +900, two runs per config):**
+  - Baseline: warm mean 102.9 ms, p50 96.5, p90 138.3.
+  - `DM_GRAPHICS_SCALE=2`: 88.45 ms mean (p50 84.75, p90 114.35, ~14 % faster) but clearly
+    softer output; kept as an optional performance preset, scale 1 remains default.
+  - `RAM_BUDGET_MB=6000, KEEP_FRAMES=600`: reduced image evictions and re-creations (made-again
+    avg 122 vs 334) but frame time did not improve (101.5 vs 102.9 ms mean) → reverted.
+  - `acee113d1dc7611a` ablation: skipping its 121 draws per frame gives 88.3 ms mean / 81.7 p50;
+    replacing the module with a constant-colour output (via patched SPIR-V and
+    `DM_VK_SPV_OVERRIDE`) gives 88.5 ms mean / 84.5 p50 / 104.9 p90 and stats GPU 78.8 ms vs
+    ~107 ms baseline. The 18-draw control pass is unchanged (p50 ~10.5 ms). The cost is
+    pixel-shader execution, not draw/state overhead; next step is selective neutralization
+    inside `acee` (bindless textures, raw loads, subgroup shuffles).
+- **Thermals:** battery 25.5–29.1 °C and sysfs zones 41.8–45.3 °C over the short (~2–3 min)
+  runs; no sustained-session thermal test.
+- **Fork updates:** `y700-requiem` now includes the per-key compute cap commit; the 2026-12-24
+  session notes and new benchmark logs/screenshots were added to `y700-evidence`.

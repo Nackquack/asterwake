@@ -4175,6 +4175,32 @@ static void infl_dump(uint64_t addr, uint64_t n, int binding, uint64_t key) {
     for (uint64_t i = 0; i < (n + 3) / 4; i++) o += snprintf(line + o, sizeof line - o, " %08x", w[i]);
     VLOG("%s", line);
 }
+static int cs_cap_for(uint64_t key, int def) {   // DM_VK_CS_CAP_KEY=<hex key>:<n>[,…]: per-shader group cap for persistent compute shaders
+    const char *e = getenv("DM_VK_CS_CAP_KEY"); if (!e || !*e) return def;
+    while (*e) {
+        char *end; unsigned long long k = strtoull(e, &end, 16);
+        if (end == e) break;
+        if (*end == ':') {
+            char *e2; long v = strtol(end + 1, &e2, 10);
+            if (e2 > end + 1 && k == key && v > 0) return (int)v;
+            e = e2;
+        } else e = end;
+        if (*e == ',') e++;
+        while (*e == ' ') e++;
+    }
+    return def;
+}
+static int cs_cap_exempt(uint64_t key) {   // DM_VK_CS_CAP_EXEMPT=<hex key>[,…]: persistent compute shaders whose dispatches keep their group count
+    const char *e = getenv("DM_VK_CS_CAP_EXEMPT"); if (!e || !*e) return 0;
+    while (*e) {
+        char *end; unsigned long long k = strtoull(e, &end, 16);
+        if (end == e) break;
+        if (k == key) return 1;
+        e = (*end == ',') ? end + 1 : end;
+        while (*e == ' ') e++;
+    }
+    return 0;
+}
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || vka_hung() || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
@@ -4379,8 +4405,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
         uint32_t gx = (uint32_t)dp->x;
-        int cap = VKA_ENV("DM_VK_CS_CAP_GROUPS", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 8 : 0);
-        if (cap > 0 && dp->y == 1 && dp->z == 1 && gx > (uint32_t)cap && vka_shader_is_persistent(sh[5]->key)) {
+        int cap = cs_cap_for(sh[5]->key, VKA_ENV("DM_VK_CS_CAP_GROUPS", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 8 : 0));
+        if (cap > 0 && dp->y == 1 && dp->z == 1 && gx > (uint32_t)cap && vka_shader_is_persistent(sh[5]->key) && !cs_cap_exempt(sh[5]->key)) {
             static _Atomic int cap_log;
             if (atomic_fetch_add(&cap_log, 1) < 16)
                 VLOG("compute shader %016llx: capping persistent dispatch groups %u -> %u (DM_VK_CS_CAP_GROUPS)",
