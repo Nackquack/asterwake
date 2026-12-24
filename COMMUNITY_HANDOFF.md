@@ -1,0 +1,254 @@
+# Resident Evil Requiem on Android / Turnip — Y700 working state (2026-12-23)
+
+This document is the starting point for anyone picking up the Resident Evil Requiem
+(`0400A58024718000`) Android port on the Adreno 830 / Turnip path. It describes a **working
+branch**, not an upstream PR: the fixes below take the game from an all-black title to
+correctly rendered, controllable Wrenwood Street and past the first story cutscenes into the
+next area, with repeatable cold boots and no GPU hangs on the validated configuration.
+
+- **Upstream:** [Link-248/asterwake](https://github.com/Link-248/asterwake) (Asterwake)
+- **Branch:** `y700-requiem` on this fork, based on upstream `main` `d9d6cf75`
+  (the fixes were developed on the `v1.3.4` tag, `a822b663`)
+- **Target:** Lenovo Legion Y700 Gen 4 (TB322FC, Snapdragon 8 Elite / Adreno 830, 12 GB RAM,
+  Android 16 SDK 36)
+- **GPU driver:** Turnip Gen8 patched V41 (Mesa 27.0.0-devel, Vulkan 1.4.370, driver ID 18)
+- **Game profile:** `dm/games/0400A58024718000/` (game.tsv, shader maps, README included)
+
+The full game-specific record lives in
+[`dm/games/0400A58024718000/README.md`](dm/games/0400A58024718000/README.md). The rest of
+this file explains what is in the branch, what was measured, and where help is needed most.
+
+## Where help is needed most (ranked)
+
+1. **Wrenwood Street performance.** The street scene runs at roughly **10–13 fps native**
+   (GPU ~80–95 ms at `512×288 → 1024×576`), dominated by the `acee113d1dc7611a` G-buffer
+   material pass (~50–95 ms over ~1,000 draws, 0.05–0.11 ms per draw; run-to-run thermal
+   drift is large). The next area (forklift crime scene) is much lighter and holds 30 fps.
+   Open lead: determine how much of the `acee` pass is Turnip shader execution versus
+   draw/state/bandwidth overhead (constant-colour ablation, bindless sampling, raw-load
+   attribution), and improve that. Do not trust single-run timings: use the benchmark
+   protocol below.
+2. **Validation beyond the forklift crime scene.** The next gameplay area renders and is
+   playable (inventory, HUD, 30 fps), but later scenes/cutscenes have not been walked.
+3. **The QuadSwap rewrite semantic bug.** `DM_VK_QUAD_BFLY=1` (the code default on Turnip)
+   speeds up a small 18-draw G-buffer pass by ~25 % and slows the big material pass, and in
+   the current tree it **hangs the GPU in the first story cutscene** (4/4 sessions with it
+   on, 0 with it off). The final configuration runs `DM_VK_QUAD_BFLY=0`. Naming the
+   cutscene shader and fixing or correcting the rewrite would let it be revisited.
+4. **Upstream Turnip / Mesa issue package.** If the `acee` cost is shader-compilation or
+   ir3 codegen (register spills, loop/divergence lowering), an upstream report with the SPV
+   module and driver version would be valuable. See "Open questions" below.
+
+## Validated behaviour (final configuration)
+
+- **Correct rendering:** title, Wrenwood Street (wet asphalt, storefronts, neon signs,
+  pedestrians with umbrellas, parked cars, reflections; no black silhouettes or missing
+  geometry), the police-line story cutscene, the forklift-alley cutscene, and the
+  controllable forklift crime-scene area with HUD and inventory.
+- **Reliability:** **5/5 cold boots** on the final configuration reach the Wrenwood anchor and
+  render 200+ frames with no device-lost, GPU hang, SIGSEGV, SIGABRT, OOM, mesh-arena
+  overflow or shader skip. The only recurring `[RED]` line is the known non-fatal
+  `ADPF graphics pipeline session … not made (16): a plain one`.
+- **Long sessions:** 16 walking rounds in one session (to frame 13,381) and a second session
+  through the cutscene into the forklift area completed with a single `[RED]` (the ADPF line)
+  and no hangs.
+- **No GPU hangs at loading:** earlier fixes eliminated the load-screen hangs from the
+  sparse pool/AB-BA deadlock and persistent-compute issues.
+- **Frame generation:** LSFG 2× (`DM_LSFG=1`) works; on the street anchor it reported
+  **13.1 game fps / 17.8 presented fps**, present latency p50/p90 **101.5 / 123.2 ms**
+  versus **11.5 fps** native and **85.5 / 129.1 ms** without it. Title/menus go 30 → 60
+  presented. Remove `DM_LSFG=1` if lower latency matters more than presented rate.
+
+### Final tested `env` (essentials)
+
+The device `env.txt` used for the validated runs:
+
+```
+DM_VK_TEX_SOFT=0
+DM_OPMODE=0
+DM_APP_POOL_MB=7168
+DM_VK_RAM_SAVER=1
+DM_VK_RAM_BUDGET_MB=5000
+DM_VK_RAM_SAVER_KEEP_FRAMES=120
+DM_VK_DLSS=4
+DM_VK_PRESENT_SCALE=sgsr1
+DM_PRESENT_HZ=120
+DM_VSYNC_HZ=120
+DM_FPS_TARGET=30
+DM_FPS_LIMIT=30
+DM_VK_MESH=1
+DM_VK_MESH_EMU=0
+DM_GRAPHICS_SCALE=1
+DM_VK_GPL=0
+DM_VK_HANG_S=15
+DM_VK_HALF_BCAST=241
+DM_VK_QUAD_BFLY=0
+DM_VK_QUAD_MAX_SITES=64
+DM_VK_QUAD_LOG=0
+DM_VK_RAWOFF_FLAT=0
+DM_VK_CS_COHERENT=1
+DM_VK_CS_CAP_GROUPS=8
+DM_VK_ADPF_SPAN_ANY=1
+DM_VK_REPLAY_HOT=1
+DM_VK_PUSH_DELTA=1
+DM_VK_GPUPROF=60
+DM_VK_SPARSE_BUF=1
+DM_LSFG=1
+DM_LOG=shader
+```
+
+`DM_VK_DRIVER` points at the custom Turnip driver directory on the device. The profile's
+`fs_nan_zero` keys are passed through `DM_VK_FS_NAN_ZERO` by the launcher/profile. All other
+switches are at their defaults.
+
+## What is fixed in this branch
+
+The source-only commits cover the host, replay and translator changes. Binaries, generated
+chain headers (`dm/gfx/nvn/dmsh_chain*.h`), `dmsh_chain.lock` and the game's shader library are
+**intentionally not committed** (repository contribution rules); see "Building" for
+regenerating them. Changes under `dm/third_party/ryujinx/` are included as the vendored
+translator fixes — upstreaming them needs the usual Ryujinx bump / shader-impact report.
+
+1. **Original all-black title — `gmem_map` ABI mismatch.** The host and Vulkan shader library
+   disagreed on the `gmem_map` size/hint shift. The branch uses the 8192-entry / hint-shift-21
+   ABI (`vka_gmem.h`, `hle_nvn.c`), and `dm/gfx/vk_android/vka_abi_compat.h` accepts the
+   compatible library ABI. (Also needs a matching rebuilt shader library; see Build.)
+2. **Broken `GlobalToStorage` `c[24]` SSBO promotion (neon-green fog / corrupted materials).**
+   In `dm/third_party/ryujinx/.../Translation/Optimizations/GlobalToStorage.cs` and
+   `ResourceManager.cs`: restored the `HostAddressBanks = QueryHostStorageHandles()` guard and
+   the `GmemMapLog2=13` / `GmemHintShift=21` constants while keeping `BuildRawCoalesceGroups`
+   and the raw-load coalescing. This stops `c[24]` handles being promoted to broken block-
+   relative `SBUF_UBO` addresses and cut Turnip compiler peak memory dramatically.
+3. **Sparse virtual-pool and buffer placement (black silhouettes, zeroed buffers).**
+   `dm/gfx/nvn/hle_nvn.c`, `vka_mem.c`, `vka_sparse.c`, `vka_draw.c`, `vka_memu_draw.inc`,
+   `vka_tbuf.c`, `vka_exec.c`, `vka_tex.c`: Android `phys_fd`/`vrun_set` placement-collision
+   handling, `nvn_sparse_read`/`vka_buffer_run` routing, `NVN_STORAGE_CLASS_BUFFER` mappings,
+   and `DM_VK_SPARSE_BUF=1` hardware sparse-residency aliased `VkBuffer` backing.
+   `DM_VK_UNPLACE_SPARSE=0` and `DM_VK_UNPLACE_FILE=0` are the tested settings.
+4. **Persistent-thread compute deadlocks / shader skipping.**
+   `vka_spvpatch.c/.h`, `vka_shader.c`, `vka_draw.c`, `vka.h`, `vka_switches.h`: automatic
+   detection of atomic-loop persistent-thread compute shaders, `DM_VK_CS_COHERENT=1` on their
+   atomic SSBOs, and `DM_VK_CS_CAP_GROUPS=8` (RE Engine dispatches 128 workgroups of
+   work-stealing culling kernels that deadlock on Adreno 830 at 16 resident groups).
+5. **Three Ampere mesh-shader translator bugs (missing asphalt/sidewalks/car shells).**
+   `dm/third_party/ryujinx/.../InstEmitAmpereMesh.cs`, `CodeGenContext.cs`, `Instructions.cs`,
+   `SpirvMeshEntry.cs`, plus `InstEmitAmpere.cs`: (a) the vertex-plane store branch needed the
+   `if (load)` guard so `0x927 mode 0xf800` stores emit `mesh_plane_store`; (b) added
+   `MeshPlaneLoad` for the `0x923` backface-culling readback backed by the workgroup vertex
+   copy; (c) emitted `PerPrimitiveEXT BuiltIn PrimitiveId` for plane code `-3`. Rebuilding
+   `dmsh_xlate` and re-translating the affected mesh shaders restores the street geometry.
+6. **AB-BA mutex inversion (`g_vp_mu` vs `g_vb_mu`) that deadlocked the "Facing the Past"
+   loading screen.** `vka_mem.c`: lock-free pool snapshot in `vka_mem_chunks()` and
+   `vka_vbuf_collect()` snapshots `g_vbuf[]` under `g_vb_mu`, releases it around
+   `nvn_sparse_walk_runs()`, then re-locks to diff. The two locks are never nested.
+7. **Quad butterfly rewrite and its instrumentation.** `vka_spv_bcast.c`, `vka_shader.c`,
+   `vka_switches.h`, `docs/env_switches.tsv`, `docs/reference/shaders.md`: rewrites Ryujinx's
+   4-argument `SHFL.BFLY` helper calls to `OpGroupNonUniformQuadSwap`;
+   `DM_VK_QUAD_LOG=1` lifts the 16-line log cap and prints each patched key, site count and
+   module hash; `DM_VK_QUAD_MAX_SITES=<n>` skips modules with more than `n` rewrite sites.
+   Findings: low-site shaders (`2da…`, `5352…`, `9282…`) get ~10–30 % faster; the 104-site
+   material shader `acee113d1dc7611a` gets 2–3× slower per draw; and with the rewrite on the
+   first cutscene GPU-hangs. **Final setting is `DM_VK_QUAD_BFLY=0`.** Details in
+   [docs/reference/shaders.md](docs/reference/shaders.md#quad-butterfly-shuffles-rewritten-as-quad-swaps-a-win-in-few-site-shaders-a-loss-in-many-site-ones).
+8. **Android video/H.264 and host platform fixes** (`dm/host/hle_codec_video.c`,
+   `dm/host/plat/movie_avc_android.c`, `dm/host/hle_svc.c`, `dm/host/plat/plat_android.c`,
+   `dm/gfx/nvn/android_stub.c`, `android/app/.../Lsfg.java`): H.264 parameter-set /
+   Annex-B / `avcC` handling so the hardware decoder plays the intro movie, other Android
+   host platform hooks, and frame-generation library discovery.
+9. **KPKA hash-table support in `dm/gfx/tools/shader_split.py`** for RE Engine patch PAKs
+   (`patch_002`–`patch_006`, KPKA 4.2 feature bit `0x40`).
+10. **Switches/docs:** `docs/env_switches.tsv`, `docs/advanced_settings.tsv`,
+    `docs/agents/symptoms.md`, `docs/reference/shaders.md`.
+
+## Drivers tested
+
+- **Turnip Gen8 patched V41 (selected).** Correct rendering and the only driver with clean
+  5/5 cold boots on the final config.
+- **Banners A8xx r4** (`Turnip-v27.0.0-20261223-r4-A8xx`): renders correctly, performance
+  equal to V41 within drift (whole-frame warm p50 97.2 vs 96.6 ms; 18-draw G-buffer pass
+  8.0 vs 8.6 ms), but **2 of 5 cold boots hung** in loading (`GPU hang` in a clears-only
+  submission, no fault details) → not selected.
+- **ARMSX2 axfl3-012**: faster (~19–23 fps, GPU 44–47 ms) but native mesh is unavailable
+  (mesh draws skipped, corrupted picture). With `DM_VK_MESH=0 DM_VK_MESH_EMU=1` characters
+  render, but 16 mesh shaders are skipped with `output built-in 7` (PrimitiveId), leaving
+  the scene corrupt → parked; this is a translator/emulation gap, not a tuning problem.
+- **System Qualcomm / packaged Qualcomm v891.17**: runs (~21–26 fps) but produced unusable
+  silhouettes/geometry in earlier tests; not validated on this branch.
+
+## Open questions / evidence to escalate
+
+- **`acee113d1dc7611a` pass cost on Turnip.** The pass has ~1,000 draws and is the whole
+  difference between ~10 fps on Wrenwood and the 30 fps seen in the next area. A controlled
+  ablation (same draws/state, constant-colour pixel shader; then bindless vs raw-load
+  variants) is the recommended next step. The Mac runs the same scene at 50–60 fps, so this
+  is a Turnip codegen or fill/bandwidth issue, not inherent to the game.
+- **Cutscene GPU hang with QuadSwap.** With `DM_VK_QUAD_BFLY=1`, the first story cutscene
+  hangs the GPU 4/4; with `0` it passes. The hang is a device-lost after the safety valve
+  repeatedly releases a parked queue (`GPU wait parked queue ... its producer did not come`),
+  then `completion timeline wait returned -4`. Individually rewriting the cutscene shaders
+  (or logging patched keys with `DM_VK_QUAD_LOG=1`) should name the offending shader.
+- **Sparse pool / GPU wait warnings.** Some long runs still log `a GPU wait for the CPU ...
+  parked ...` lines on cutscene transitions; none caused a hang after the AB-BA fix.
+- **Domain shaders `gl_PatchVerticesIn`** and the eight FSR3 `c[24]` image-handle shaders
+  listed in the game note remain open as on Mac.
+
+## Benchmark protocol (used for every number above)
+
+1. Always **restore the fixed save** through the app's own Saves › Restore (never hand-edit
+   or delete saves). One fixed backup is enough for A/B runs.
+2. Start `Continue`, then anchor on the first 18-draw G-buffer pass at `512×288` with
+   attachments `c0:64 c1:43 c2:64 c3:92 c4:37 d:124`, and only measure at **anchor guest
+   frame + 900** (the intro is a time-driven scripted walk, so timestamps must be compared at
+   the same guest frame). Warm caches first; compare ≥3 matched pairs; device thermal/clock
+   drift can exceed small effects.
+3. Instrumentation switches: `DM_VK_GPUPROF=60` (frame GPU profile), `DM_VK_GPUPROF_SPLIT=1`
+   (per-shader pass split; attribution only — split-free whole-frame checks can disagree),
+   `capture 112` on the control file, `stats`, and screenshots.
+4. Live control on Android is via `dmctl.txt` in the app's files directory (append lines with
+   `printf ... >>` and keep the file readable; do not overwrite it). Useful lines:
+   `A~1.0`, `LUp~18`, `X~4`, `screenshot <path>`, `stats`, `capture 112`, `env KEY=VALUE`.
+   The control file is polled every 100 ms by the host; wake the screen first.
+5. Check the run log at the end of `.../files/logs/` for `[RED]` lines, `gpu prof`, `stats`,
+   `GPU hang` and `present latency`.
+
+## Building
+
+The branch is **source only** by design (repository rules: no `dmsh_xlate_bin` binaries, no
+`.so`/`.dll`/APK/driver/shader-library binaries, no `dmsh_chain.lock` or generated chain
+headers in a contribution). To produce a runnable image:
+
+1. Build the translator from the in-tree Ryujinx changes (`dm/gfx/tools/dmsh_xlate/`,
+   or `dm/gfx/tools/dmsh_xlate_android/` for the Android library form), update locks/headers
+   as described in the repo docs (`tool_lock.py --update-lock`, `dmsh_chain.py --header`,
+   `vk_android_build.py --header`; see `docs/agents/06-dev-loop.md` and `android/SHADERS.md`).
+   The validated local translators were built with the `dm/third_party/ryujinx` changes in
+   this branch (host chain `d657f1d6ebb4`, Vulkan chain `b5a837f4ba21`, ABI `4e5aa1485a71`).
+2. Build the Android shader library from your own game dump with the standard Android shader
+   build (`android/SHADERS.md`, `scripts/pack_android.py`). The tested library had 74,344
+   shaders (including 1,396 fixed mesh shaders); it is not committed.
+3. Build the host and APK:
+
+```sh
+cd android/app
+export ANDROID_HOME="$HOME/Android/Sdk" ANDROID_SDK_ROOT="$HOME/Android/Sdk" \
+  JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+./gradlew -PnxGames=0400A58024718000 -PnxApp=requiem \
+  "-PnxLabel=Resident Evil Requiem" \
+  -PnxLsfg=true -PnxPackEngine=fake apk --no-daemon --console=plain
+```
+
+(NDK 28.2.13676358, build-tools 36.0.0, JDK 17, .NET 10 SDK; see `android/README.md`.)
+
+## Branch contents at a glance
+
+| Area | Files |
+|---|---|
+| Android replay memory/sparse pool | `dm/gfx/nvn/{hle_nvn.c,android_stub.c}`, `dm/gfx/vk_android/{vka_mem.c,vka_sparse.c,vka_tbuf.c,vka_tex.c,vka_draw.c,vka_exec.c,vka_memu_draw.inc,vka_dev.c,vka.h}` |
+| Persistent compute / shader patches | `dm/gfx/vk_android/{vka_spvpatch.c,vka_spvpatch.h,vka_spv_bcast.c,vka_shader.c,vka_switches.h,vka_ctl.c}` |
+| Translator (vendored Ryujinx) | `dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/**/{GlobalToStorage.cs,ResourceManager.cs,InstEmitAmpereMesh.cs,InstEmitAmpere.cs,SpirvMeshEntry.cs,CodeGenContext.cs,Instructions.cs}` |
+| Host / platform / video | `dm/host/{hle_codec_video.c,hle_svc.c,plat/movie_avc_android.c,plat/plat_android.c}`, `android/app/src/main/java/dev/nxnative/android/Lsfg.java` |
+| Tools / docs / profile | `dm/gfx/tools/shader_split.py`, `docs/{env_switches.tsv,advanced_settings.tsv,reference/shaders.md,agents/symptoms.md}`, `dm/games/0400A58024718000/**` |
+
+The raw logs and screenshots from the validation sessions (5/5 boots, anchored A/B runs,
+driver comparisons, benchmark tables) are kept in the project's troubleshooting archive
+outside the repository; the tables and conclusions are reproduced here and in the game note.
