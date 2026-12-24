@@ -3,7 +3,7 @@
 Device: Lenovo Legion Y700 Gen 4 (`TB322FC`, Adreno 830, Android 16), USB ADB `<device-serial>`.
 Installed APK at end: `547b22aa2598df062e5f38c47d42eac4d1385e68c63d222a462511b716e7cf61`
 (previous `02ed8fc3…` rebuilt with the new per-key compute cap; staged at
-`<case>/nxnative-android-requiem.apk`).
+`<dump>/nxnative-android-requiem.apk`).
 Final env snapshot: `envs/env-final-20261224.txt`.
 
 ## 1. New Game / initial-video GPU hang (archived crashes)
@@ -181,9 +181,127 @@ Interpretation:
   check. TEX/SHFL patches can likewise be folded by the compiler. Still, the ordering is
   clear enough to prioritize the raw-load/address path next.
 - Patch sources: `<scratch>/ablate_acee.py` and `<scratch>/acee-patch/` (device
-  copies under `<ablate>/`); override env was removed after the runs.
+  copies under `/sdcard/ablate/`); override env was removed after the runs.
 
 ### Sustained session (in progress at time of writing)
 - Started 21-minute fixed-save Wrenwood session with the clean final config, sampling
   battery/temperature/thermal zones/frame count every 10 s into `sustained-samples.tsv` and
   log `sustained.log` (see section 7 once complete).
+
+## 7. Sustained 21-minute Wrenwood run (completed)
+
+118 samples over t=0..1251 s (`sustained-samples.tsv`), 119 `ctl: stats` lines covering
+guest frames 4672..16747 (`sustained.log`), clean final config, fixed save, no LSFG.
+
+- **Thermals (first 3 min → last 3 min, mean):** battery 26.92 °C (26.1–27.5) → 31.29 °C
+  (31.1–31.5), level 51→44%; gpuss-0 50.7 → 53.7, gpuss-1 52.9 → 55.7, gpuss-4 56.3 → 58.7,
+  gpuss-7 54.8 → 57.4; cpu-0-0-0 61.2 → 61.5, cpu-0-5-1 62.8 → 64.4, cpuss-0-0 63.2 → 64.1;
+  ap-therm 35.5 → 38.8; ddr 51.6 → 54.2; back_temp 28.2 → 31.8; batt-pack-therm 26.9 → 30.7;
+  quiet-therm 24.9 → 29.0. Mild warm-up, no thermal cliff (GPU zones span 48–62 °C overall).
+- **Frame time trend (last-60-frame stats, first 15 vs last 15 lines):** fps 10.65 → 9.66;
+  frame ms p50 95.6 → 101.2, p90 126.7 → 144.4, mean 106.1 → 108.8; GPU ms p50 90.3 → 97.6,
+  p90 122.8 → 141.9, mean 101.1 → 104.1. 3-min bucket fps: 10.68, 9.90, 10.32, 9.52, 9.82,
+  9.56, 9.70; frame p50 97.3 → 101.2 ms; GPU p50 92.5 → 96.6 ms. ~9–11% degradation over
+  21 min, consistent with mild thermal/clock drift.
+- **Memory / texture cache:** no OOM or eviction cliff. RAM saver ended at total 6173.2 MiB
+  (anon 307.5, swap 613.0, GPU 3976.6 via memory budget), allocated cache 2365.9 MiB,
+  cap 1200.9 MiB, 141.3 MiB free in blocks; cumulative evicted 4321 images (1199.4 MiB),
+  made again 955 (355.8 MiB) within 1800 frames; drain freed 0 live images. Texture cache
+  working set ~1067–1225 MiB, kept ~1143–1206 MiB, MemAvailable fell from 2563 to 1878 MiB
+  of 11164 but plateaued after the first quarter.
+- **Stability:** 0 fence-timeout / GPU-hang lines; 1 ADPF warning (`[RED]`) and 105
+  `[RED] GPU wait for the CPU` warnings (line quarters 0/34/34/37), none fatal. Note: these
+  200 ms GPU-wait-for-CPU lines also appear intermittently in other runs (and are not unique
+  to thermal load).
+- **Interpretation:** sustained play is stable and warm but not throttling hard; the ~10%
+  frame loss roughly tracks the GPU-zone/battery temperature rise. No evidence that memory
+  churn caused a collapse. Zone order in `sustained-zones.txt` is shell-glob lexicographic
+  (`thermal_zone0, thermal_zone1, thermal_zone10, ...`); names were mapped before citing.
+
+## 8. Raw lookup vs raw physical load split (HINTONLY ablation)
+
+- Offline patch replaced `dmsh_raw_find` with its safe hint fast path (`valid hint ? hint
+  entry : 0`), removing the binary-search fallback while keeping all 462 physical loads in
+  `%149` intact; all 3 acee variants `spirv-val` valid.
+- First unsafe attempt (returning the hint word even when its tag did not match) hung the
+  run (`NO ANCHOR`); the safe version ran the anchored Wrenwood benchmark cleanly:
+  `HINTONLY` GPU warm mean 99.7 ms, p50 88.9, p90 134.1 vs same-window baseline `W2`
+  95.5/90.5/113.4. `RAW` (physical load → null constant) remained 85.5/81.0/103.7 and
+  `RAW2` 82.5/80.2/91.5.
+- **Conclusion:** removing the lookup/search while keeping the loads does not recover the
+  RAW gain (if anything slightly slower/noisier). The cost is in the physical raw-memory
+  loads/address path, not the table lookup/search. Caveat: the patch only bypassed the
+  search fallback; hint misses returning 0 could redirect some loads to the sink, so this is
+  supporting evidence rather than a perfect isolation.
+- `<scratch>` scripts (including `ablate_hint.py`) were on tmpfs and were cleared by
+  the later server reboot; results are archived in `logs/HINTONLY.log` and this note.
+
+## 9. `DM_VK_RAWOFF_FLAT` offline proof and single device check
+
+### Offline golden verification
+- Implemented a SPIR-V interpreter golden comparison of original `LoadRawOff` vs
+  `vka_spv_rawoff_flat` output. Covered both entries (h0/h1), `split`, `split_lo`, `r1`
+  boundaries, both-true (h0 wins), OOB/sink masking, unaligned bases/offsets, and 32-bit
+  carries into the high address word. Sink words were given nonzero bytes (0xa5) to prove
+  OOB loads are masked to 0; the gmem table was synthetic with entry 0 words 6/7 = sink.
+- All 10 matched modules extracted from `dmsh_vk.lib` passed 380/380 cases in mode 1:
+  `acee113d1dc7611a` v0/v1/v2 (helper id 149), `566203364a3705ca` v0/v1/v2 (id 155),
+  `e098bec3043e0434` v0/v1/v2 (id 214), `e098d1c9c598ea83` v0 (id 99). Output is one label,
+  zero branches/selection merges, two gmem-map accesses (entry 0 words 6 and 7), and
+  `spirv-val --target-env vulkan1.3` passes for every output.
+- Mode 2 (documented single-entry h0 fast path) passed `spirv-val` and the h0-only oracle
+  380/380 on spot-checked acee/5662/e098 modules (in1-only cases intentionally use the sink
+  and return 0). Full per-module hashes/results: `rawoff_flat_golden_20261224.txt`.
+- Added permanent regression test `dm/tools/tests/test_vka_rawoff_flat.py` (synthetic
+  translator-shaped module, host-built `vka_spv_bcast.c`, both modes + branchless/sink-word
+  structural checks; passes locally with `python3 -m unittest`).
+- Inspection confirms mode 1 selects `lo/hi = in0 ? h0 : h1` (`ok = in0 || in1`);
+  mode 1 address base is `ok ? (in0 ? h0 : h1) : sink` with `off_s = ok ? offset : 0`, and
+  the result is masked to 0 when `!ok`. This matches the original helper's branch semantics.
+
+### Device check (`DM_VK_RAWOFF_FLAT=1`, anchored fixed-save)
+- Run `RAWOFF1` (4×112 captures, anchor 4681 target 5581): `spirv-val` not applicable on
+  device, but log showed `LoadRawOff helper(s) flattened branchless` (cap 16 lines, 7+
+  shaders including `be3cea3a37088f5a`, `80d9e67517c9dc1f`, `cc1baed32a8ed2e1`,
+  `214b4079422772c2`, `a49d4efddc2ac108`, `0fbbe8162e98d9c6`, `7655417b32e95a1c`), zero
+  `rawoff_flat failed` lines.
+- Screenshot `screenshots/RAWOFF1.png` visually clean, same scene/lighting/characters as
+  `W2.png` (lower raw pixel correlation is from cutscene animation timing, not artifacts).
+- Performance NOT a win: GPU warm mean 102.2 ms / p50 88.7 / p90 136.6 vs `W2`
+  95.5/90.5/113.4; 12 `GPU wait for the CPU` `[RED]` lines vs 0 in `W2` (capture block
+  p50s 84.5/93.8/82.1/88.5 vs W2 79.8/87.6/80.4/96.3). Single run, but no reason to keep
+  it enabled. Env restored to `DM_VK_RAWOFF_FLAT=0`; stable config unchanged.
+
+## 10. Clean New Game attempts (no CRUMBS, `6e9beab8951c1c7f:1`)
+
+Logs `logs/newgame_clean_ng{1,2,3}.log`, results `newgame_clean_results.txt`. Sequence per
+`<scratch>/newgame_start.sh`: fresh force-stop, title → New Game (Standard Modern).
+
+| Attempt | Result | Detail |
+|---|---|---|
+| `ng1` | **SURVIVED (auto-play)** | Reached frame 9121, 58 street 18-draw passes, 9 `[RED]` (ADPF + 8 GPU-wait), no GPU hang; screenshot `screenshots/newgame_clean_ng1.png` clean Wrenwood street. X was sent at title before New Game, so this was auto-play, not cutscene skip. |
+| `ng2` | **HANG** | GPU hang at frame 3012 (77 draws, 13 clears) during loading, last prof frame 3001; device-lost graceful exit; no X sent (before 5401). 15 `[RED]` incl. GPU hang lines. |
+| `ng3` | **SURVIVED with X-skip** | `X~4` sent at frame 5401; continued past the earlier frame-5551 hang point to frame 8461 with 118 street 18-draw passes and no hang marker; hit the 660 s script timeout 39 frames short of the 8500 target. 18 `[RED]` (ADPF + 17 GPU-wait). |
+
+- **Conclusion remains:** with the clean final config and `6e9beab8951c1c7f:1`, New Game
+  loading hangs are intermittent (1 hang in 3 clean attempts, at frame 3012), while normal
+  auto-play and X-skip can both survive. The earlier X-skip hang at frame 5551 was not
+  reproduced in ng3.
+- **Blocked:** `ng4`/`ng5` and fresh W0/W0b re-baseline were not run because the server
+  rebooted during ng4 startup; after reboot the Y700 is absent from USB
+  (`lsusb`/`adb devices` empty) and wireless `<device-ip>:5555` returns connection
+  refused. Device is pingable on Wi-Fi (`<device-ip>`), so it is powered but ADB is
+  unavailable. `<scratch>` was also cleared by the reboot.
+
+## 11. Files added/changed this loop
+
+- Repo: `dm/tools/tests/test_vka_rawoff_flat.py` (new); `dm/games/0400A58024718000/README.md`,
+  `COMMUNITY_HANDOFF.md` (updated below); `docs/env_switches.tsv` unchanged (`RAWOFF_FLAT`
+  remains default 0).
+- Evidence: `sustained-samples.tsv`, `sustained-zones.txt`, `sustained.log`,
+  `rawoff_flat_golden_20261224.txt`, `newgame_clean_results.txt`,
+  `logs/HINTONLY.log`, `logs/RAWOFF1.log`, `logs/newgame_clean_ng1.log`,
+  `logs/newgame_clean_ng2.log`, `logs/newgame_clean_ng3.log`,
+  `screenshots/HINTONLY.png`, `screenshots/RAWOFF1.png`,
+  `screenshots/newgame_clean_ng1.png`, envs for HINTONLY/RAWOFF1, and updated
+  `SESSION_NOTES_20261224.md`.

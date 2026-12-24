@@ -10,14 +10,14 @@ It is an orphan branch separate from the source branch so the source branch stay
 - Text logs and notes had author local paths, the device serial, LAN addresses, hostnames,
   dump-source names and Android user-data paths replaced with `<...>` placeholders.
   No game files, keys, ROMs or dump links are present.
-- `logs/` holds every run log from the case folder, gzipped (`.log` → `.log.gz`, ~6.3 MB from
-  79 MB). Read with `zcat logs/<name>.log.gz | less` or `zgrep`.
-- `screenshots/` holds all 204 PNGs re-encoded as WebP, longest side 1280 px, quality 78
-  (~8.6 MB from 406 MB of mostly uncompressed device captures). Original PNGs remain with the
-  fork owner if a lossless image is needed.
-- `envs/` has every `env*.txt` used in the runs; `env-final-20261223.txt` is the validated
-  final configuration.
-- `session-notes/` has the day-by-day working notes (2026-12-21, -22, -23).
+- `logs/` holds every run log from the case folder, gzipped (`.log` → `.log.gz`, ~8.3 MB from
+  ~91 MB; 139 logs). Read with `zcat logs/<name>.log.gz | less` or `zgrep`.
+- `screenshots/` holds all PNGs re-encoded as WebP, longest side 1280 px, quality 78
+  (~9.6 MB from 410+ MB of mostly uncompressed device captures; 224 images). Original PNGs
+  remain with the fork owner if a lossless image is needed.
+- `envs/` has every `env*.txt` used in the runs; `env-final-20261224.txt` is the validated
+  final configuration (`DM_VK_RAWOFF_FLAT=0`).
+- `session-notes/` has the day-by-day working notes (2026-12-21 through 2026-12-24).
 - `case-file/` has the earlier case file summary, `HANG-SHADERS.md` and the upstream resource
   list from 2026-12-19.
 - `analysis/` and `excerpts/` have the shader disassembly/diff notes and log excerpts from
@@ -116,4 +116,34 @@ Logs `W2.log.gz` (baseline repeat), `TEX.log.gz`, `SHFL.log.gz`, `RAW.log.gz`/`R
 SHFL are small/noisy. `newgame_crumbs_xskip_success_20261224.log.gz` shows a `DM_VK_CRUMBS=2`
 New Game run surviving `X~4`, supporting that the earlier X-skip hang was the intermittent
 loading hang. Details in `session-notes/SESSION_NOTES_20261224.md`.
+
+### 2026-12-24 late update: sustained run, RAW split, `RAWOFF_FLAT` proof, clean New Game
+
+- **21-minute sustained run:** `logs/sustained.log.gz` (3.5 MB uncompressed, 119 stats lines,
+  frames 4672–16747), `analysis/sustained-samples_20261224.tsv` (118 samples, 10 s spacing),
+  `analysis/sustained-zones_20261224.txt`. Battery 26.9→31.3 °C, GPU zones 50–59 °C, fps
+  10.65→9.66, frame p50 95.6→101.2 ms, GPU p50 90.3→97.6 ms (~9–11% drift), no fence timeout
+  or OOM, 1 ADPF + 105 GPU-wait-for-CPU `[RED]` lines; RAM evicted 4321 / remade 955 images
+  cumulatively with working set 1067–1225 MiB.
+- **Raw lookup vs load split:** `logs/HINTONLY.log.gz` + `screenshots/HINTONLY.webp` — safe
+  hint fast path (search removed, physical loads kept) measured GPU 99.7/88.9/134.1 ms vs
+  `W2` 95.5/90.5/113.4, while `RAW`/`RAW2` remained 85.5/82.5 mean → physical raw loads
+  dominate, not lookup/search.
+- **`DM_VK_RAWOFF_FLAT` proof and device check:** `analysis/rawoff_flat_golden_20261224.txt`
+  records the interpreter golden comparison (380/380 cases for all 10 matched modules, mode 1
+  exact, `spirv-val` clean, branchless single block reading gmem entry-0 words 6/7; mode 2
+  h0-only oracle spot-check). `logs/RAWOFF1.log.gz` + `screenshots/RAWOFF1.webp` is the one
+  device run: flattened 7+ shaders with zero failures and a clean image, but GPU
+  102.2/88.7/136.6 vs `W2` 95.5/90.5/113.4 with 12 GPU-wait `[RED]` → kept off. Permanent
+  regression test lives in `y700-requiem` (`dm/tools/tests/test_vka_rawoff_flat.py`).
+- **Clean New Game attempts (no CRUMBS, `6e9beab8951c1c7f:1`):**
+  `logs/newgame_clean_ng1.log.gz` (auto-play survived to frame 9121, screenshot
+  `screenshots/newgame_clean_ng1.webp`), `logs/newgame_clean_ng2.log.gz` (GPU hang during
+  loading, frame 3012, 77 draws/13 clears), `logs/newgame_clean_ng3.log.gz` (`X~4` at frame
+  5401, survived past the earlier frame-5551 hang point to 8461, no hang marker).
+  `analysis/newgame_clean_results_20261224.txt` summarizes; `scripts/newgame_clean.sh` is the
+  sanitized attempt script.
+- **Blocked after reboot:** the server rebooted during ng4; the Y700 disappeared from USB
+  ADB and wireless ADB refused, so ng4/ng5 and fresh W0/W0b baseline are not in this archive
+  yet. Details in `session-notes/SESSION_NOTES_20261224.md` section 10.
 

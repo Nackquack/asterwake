@@ -1,0 +1,5 @@
+Fresh New Game attempts, clean final config (V41, QUAD_BFLY=0, RAWOFF_FLAT=0, no SPV_OVERRIDE, no CRUMBS, CS_CAP_KEY=6e9beab8951c1c7f:1)
+ng1 SURVIVED log=0400A58024718000-20261224-143743.log last_frame=9121 red=9(8 GPU-wait) street18_passes=58 note=X sent at title before New Game, so auto-play without cutscene skip; screenshot newgame_clean_ng1.png (clean Wrenwood street)
+ng2 HANG log=0400A58024718000-20261224-145103.log last_frame=3001 hang_frame=3012 draws=77 clears=13 red=15 no-X (hung before frame 5401; graceful device-lost exit)
+ng3 SURVIVED log=0400A58024718000-20261224-145459.log last_frame=8461 x_at=5401 red=18(17 GPU-wait) street18_passes=118 note=passed earlier frame-5551 hang point; timeout 39 frames short of 8500 target, no hang marker
+ng4 NOT RUN (server reboot; device USB ADB vanished, wireless adb <device-ip>:5555 refused)

@@ -1,0 +1,57 @@
+RAWOFF_FLAT offline golden verification — 2026-12-24
+Source: vka_spv_bcast.c vka_spv_rawoff_flat, host-built runner, SPIRV-Tools spirv-val --target-env vulkan1.3
+Interpreter model: byte-addressed physical memory + gmem table entry0 words 6/7 = sink (0x70000000, 8 KiB aligned); sink bytes 0xa5 (nonzero) to prove OOB masking to 0.
+Cases per module: 380 = 5 base pairs (normal, 32-bit carry, unaligned, wrap, high-word) x boundaries/OOB/both-entry boundaries; distribution in0=60 in1=130 both=100 oob=180.
+
+module 566203364a3705ca-v0 sha256=93c6bcf115b30ce17bb8699fdff5aa473efe2199f560b887e0c35fb7ed98d21b
+OK 566203364a3705ca-v0-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=155 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module 566203364a3705ca-v1 sha256=a62365f4d52fa4fa29b1e04587803afa6781861a4f9d0cb01ee98482bae4425e
+OK 566203364a3705ca-v1-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=155 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module 566203364a3705ca-v2 sha256=ef589a1b4b201460b77c8d0949da63d7aed3286c0652128e563eff5451d80287
+OK 566203364a3705ca-v2-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=155 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module acee113d1dc7611a-v0 sha256=a2e9bac08f05d824d30da02a1e2f1b5703ba9eff2fe18a705eddf5d9fa1242a5
+OK acee113d1dc7611a-v0-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=149 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module acee113d1dc7611a-v1 sha256=57b28c55a97fe5e2f046eda74d9d98df8637274510a0a48df77363b4e045adb6
+OK acee113d1dc7611a-v1-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=149 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module acee113d1dc7611a-v2 sha256=1a0b3991317c1b59ae0f864ff1be2323049a5c31edd21b2aa8ee3ae5998807e0
+OK acee113d1dc7611a-v2-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=149 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module e098bec3043e0434-v0 sha256=4f4d2f8aa3018d00aa2316baecceb1fae114d9510a3ed5fd02a2cddd6dfcef1a
+OK e098bec3043e0434-v0-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=214 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module e098bec3043e0434-v1 sha256=a5d3258cb676a939d4e35ce5a57df78a19762dc22d0536fab4c18f2ed9d7bf9c
+OK e098bec3043e0434-v1-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=214 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module e098bec3043e0434-v2 sha256=07bc2260a9689a3ace23d57370920aa7bbb7ae076d160abb062408a7deb4581f
+OK e098bec3043e0434-v2-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=214 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+module e098d1c9c598ea83-v0 sha256=223a4ccd5b0d3ce6a4d6d410e9d5fec0879f28165352fcb6c7c67361475793a8
+OK e098d1c9c598ea83-v0-m1 mode=1 cases=380 stats={'in0': 60, 'in1': 130, 'both': 100, 'oob': 180, 'h0': 160, 'h1': 130}
+  structure: helper id=99 labels=1 branches=0 selection_merge=0 sink_accesses=2
+  spirv-val: PASS
+
+Mode 2 (documented single-entry h0-only fast path): generated and spirv-val PASS for spot-checked modules acee113d1dc7611a-v0, 566203364a3705ca-v0, e098bec3043e0434-v0 and the synthetic test module; golden comparison against the h0-only oracle passes 380/380 cases each (in1-only addresses intentionally use the sink/zero path in mode 2).
+Permanent regression test added: dm/tools/tests/test_vka_rawoff_flat.py (synthetic translator-shaped module; mode 1 exact vs original, mode 2 h0-only; single branchless block, sink words 6/7; passes locally).
