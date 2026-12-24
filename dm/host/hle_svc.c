@@ -191,6 +191,12 @@ static uint64_t reported_total(void) {
             mb > 0 ? "DM_APP_POOL_MB" : lr > 0 ? "the profile's low_ram_app_pool_mb: the low-RAM keys apply" : "the low-RAM keys do not apply");
     return atomic_load(&g_rep_total);
 }
+static int app_pool_hard(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_APP_POOL_HARD"); v = (e && atoi(e) > 0) ? 1 : 0; }
+    return v;
+}
+static uint64_t effective_pool(void) { return app_pool_hard() ? reported_total() : APP_POOL; }
 static size_t image_bytes(void) { size_t n = 0; for (int i = 0; i < g_nmod; i++) if (!g_mod[i].nro) n += g_mod[i].size;   // an NRO lives in memory the game allocated (its image and bss buffers)
     return (n + 0x1fffff) & ~(size_t)0x1fffff; }
 // Giant bss (modules with the patch area before the base, patch_nso.py FAR): the image bytes beyond the file part. Used memory was reported as "heap + 64 MB", where the 64 MB covers ordinary modules' code and data (Mario's two modules are about 74 MB together,
@@ -360,7 +366,14 @@ static void maps_red(const char *what, uintptr_t a, size_t n, int err) {
     if (c >= 0) LOG("[RED] %s %#lx+%#zx: ENOMEM with %d memory maps in the process (vm.max_map_count %d)%s", what, (unsigned long)a, n, c, mx,
                     c >= mx - 64 ? ": at the limit, a change that splits a mapping fails" : "");
 }
+#if defined(__ANDROID__)
+__attribute__((weak)) int plat_guest_punch(uintptr_t lo, size_t n);   // plat_android.c, DM_ALIAS_FILEBACK: 1 = the range is punched file holes (reads zero, still file-backed)
+#define PLAT_GUEST_PUNCH(lo, n) (&plat_guest_punch && plat_guest_punch((lo), (n)))
+#else
+#define PLAT_GUEST_PUNCH(lo, n) 0
+#endif
 static int guest_replace_pages(uintptr_t lo, uintptr_t hi) {
+    if (PLAT_GUEST_PUNCH(lo, hi - lo) && !mprotect((void *)lo, hi - lo, PROT_NONE)) return 1;   // DM_ALIAS_FILEBACK: punched holes read zero and stay reclaimable, left inaccessible like the anonymous replacement below (on mprotect failure the anonymous path fixes the state)
     // The block's flags and name (plat_guestmap.h): it merges with its neighbours again (without MAP_NORESERVE it stayed a mapping of its own for the process's life)
     if (mmap((void *)lo, hi - lo, PROT_NONE, PLAT_GUEST_MAP | MAP_FIXED, -1, 0) != MAP_FAILED) { plat_mem_name_guest((void *)lo, hi - lo); return 1; }
     int err = errno;
@@ -714,15 +727,16 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (size < previous && map_source_busy((uintptr_t)g_heap + size, previous - size)) {
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0xD401; return 0;
         }
-        if (image > APP_POOL || size > APP_POOL - image) {   // ResultLimitReached; games retry in 2 MB decrements
+        uint64_t epool = effective_pool();
+        if (image > epool || size > epool - image) {   // ResultLimitReached; games retry in 2 MB decrements
             // Logged once (Mario's retries would repeat it): a game that sizes its heap as pool − used memory and does not retry stops here when its modules are larger than the used memory reported
             // (profile mem_used; the NSP script's probe boot reads this line, and sets mem_used when no SetHeapSize succeeds afterwards)
             static int once; if (!once++) LOG("[mem] SetHeapSize %#zx + modules %#zx > app pool %#llx (used memory reported %#llx + bss %#zx)", size, image_bytes() - big_bss_bytes(),
-                                              (unsigned long long)APP_POOL, (unsigned long long)DM_GAME_MEM_USED, big_bss_bytes());
+                                              (unsigned long long)epool, (unsigned long long)DM_GAME_MEM_USED, big_bss_bytes());
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
         }
         uint64_t charged = (uint64_t)DM_GAME_MEM_USED + big_bss_bytes() + atomic_load(&g_alias_mapped);
-        if (DM_GAME_MEM_MAP_LIMIT && (charged > APP_POOL || size > APP_POOL - charged)) {
+        if (DM_GAME_MEM_MAP_LIMIT && (charged > epool || size > epool - charged)) {
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
         }
         int rc = 0;
@@ -876,7 +890,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         // On for every game (profile mem_map_limit off turns it off): Mario Kart World's heap sizes its free space by total − used and let no block go without it, so mapped memory grew race by race.
         // Ace Attorney Investigations Collection (Switch 1, not supported) maps a little more than the 1 GB pool its profile reports
         if (DM_GAME_MEM_MAP_LIMIT && num == 0x2C) {
-            int64_t room = (int64_t)APP_POOL - (int64_t)(g_heap_cur + DM_GAME_MEM_USED + big_bss_bytes()) - atomic_load(&g_alias_mapped);
+            int64_t room = (int64_t)effective_pool() - (int64_t)(g_heap_cur + DM_GAME_MEM_USED + big_bss_bytes()) - atomic_load(&g_alias_mapped);
             if (need && need > room) {
                 pthread_mutex_unlock(&g_map_lock);
                 static _Atomic int nref; if (atomic_fetch_add(&nref, 1) < 8) LOGQ(mem, "[mem] MapPhysicalMemory +%#zx refused: %.2f GB mapped, the application pool is full (ResultLimitReached, the SDK frees cached pages and retries)",
@@ -972,7 +986,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             if (DM_GAME_MEM_MAP_LIMIT) used += (uint64_t)atomic_load(&g_alias_mapped);
             // a reported total below the pool (reported_total, above): used memory is the true value; within 64 MiB of that total, the total is lifted to the pool for the session
             uint64_t rt = reported_total();
-            if (rt < APP_POOL && used + REP_LIFT_MARGIN > rt) {
+            if (!app_pool_hard() && rt < APP_POOL && used + REP_LIFT_MARGIN > rt) {
                 atomic_store(&g_rep_total, APP_POOL);
                 LOGQ(mem, "[mem] reported total lifted %.2f -> %.2f GB: Used %.2f GB; trigger GetInfo id %llu", rt / 1073741824.0, APP_POOL / 1073741824.0,
                     used / 1073741824.0, (unsigned long long)id);

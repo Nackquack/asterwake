@@ -60,7 +60,13 @@ typedef struct { uintptr_t lo, hi; VkDeviceMemory mem; VkBuffer buf; VkDeviceAdd
 static seg_t *g_sg; static int g_nsg, g_sgcap;   // sorted by lo, disjoint
 // Bumped (under g_rw for writing) whenever a segment comes or goes: the replay's per-thread lookup cache (vka_addr, vka_addr_run) holds while it stands
 static _Atomic uint64_t g_sg_gen = 1;
-uint64_t vka_mem_gen(void) { return atomic_load_explicit(&g_sg_gen, memory_order_acquire); }   // (vka_draw.c gmem_map: the table is kept while it stands)
+static _Atomic uint64_t g_vb_gen = 1;
+extern uint64_t nvn_sparse_gen(void);
+uint64_t vka_mem_gen(void) {
+    return atomic_load_explicit(&g_sg_gen, memory_order_acquire) ^
+           (nvn_sparse_gen() * 0x9e3779b97f4a7c15ull) ^
+           (atomic_load_explicit(&g_vb_gen, memory_order_acquire) * 0xbf58476d1ce4e5b9ull);
+}   // (vka_draw.c gmem_map: the table is kept while it stands)
 static pthread_rwlock_t g_rw = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_pl = PTHREAD_MUTEX_INITIALIZER;   // table changes and placements, one at a time (see Locks above)
 static int lock_whole(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_MEM_LOCK_WHOLE", 0) != 0; if (v) VLOG("DM_VK_MEM_LOCK_WHOLE=1: placements hold the segment table's write lock (lookups wait for them)"); } return v; }
@@ -784,12 +790,21 @@ static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writ
 // Memory the GPU is not known to be done with (the wait ran into the hang time, or a GPU hang was declared) is never freed: it stays allocated (leaked) behind the anonymous pages,
 // since a free under work the GPU still runs faults the GPU (freed anyway after 2 s before, on the way to a system restart on the phone)
 _Atomic uint32_t vka_seg_gen;   // bumped whenever a segment's buffer is destroyed: views made over segment buffers (vka_tbuf.c) are made again
+static void vka_vbuf_unbind_mem(VkDeviceMemory mem);
 static void seg_free(const seg_t *s, int waited, uint64_t fence) {
     if (s->head) close(s->join_fd);   // retired before promotion, or part of a different join
     atomic_fetch_add(&vka_seg_gen, 1);
-    if (waited) { if (s->fd_alias) vk.vkUnmapMemory(V.dev, s->mem); vk.vkDestroyBuffer(V.dev, s->buf, NULL); vk.vkFreeMemory(V.dev, s->mem, NULL); return; }
+    if (waited) { vka_vbuf_unbind_mem(s->mem); if (s->fd_alias) vk.vkUnmapMemory(V.dev, s->mem); vk.vkDestroyBuffer(V.dev, s->buf, NULL); vk.vkFreeMemory(V.dev, s->mem, NULL); return; }
     static _Atomic int nk; if (atomic_fetch_add(&nk, 1) < 8) VRED("giving back pool memory %#lx+%#zx: the GPU is not known to be done with it (fence %llu%s): its Vulkan memory is kept, not freed",
                                                                (unsigned long)s->lo, (size_t)(s->hi - s->lo), (unsigned long long)fence, vka_hung() ? ", GPU hang" : " not reached in the hang time");
+}
+// DM_VK_UNPLACE_FILE staging file: an unlinked sparse file in TMPDIR, truncated to the segment. The give-back copies the segment's bytes into its shared mapping and maps it over the guest range, so they end up as reclaimable file pages (written back to flash and dropped under pressure) instead of private anonymous pages (zram). Holes (pages the sparse copy skipped) stay unwritten. -1: no file (the caller falls back to anonymous staging)
+static int giveback_file(uint64_t n) {
+    const char *dir = getenv("TMPDIR"); if (!dir || !*dir) return -1;
+    int err = 0, fd = vkfb_open(dir, &err);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)n)) { close(fd); return -1; }
+    return fd;
 }
 static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worker) {
     seg_t s = *sp; size_t n = s.hi - s.lo;
@@ -798,6 +813,8 @@ static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worke
     if (worker) prot_warm(s.lo, s.hi);
     int untracked = worker ? nvn_dirty_give_hold((void *)s.lo, n) : 0;
     int sparse = VKA_ENV("DM_VK_UNPLACE_SPARSE", 0);
+    int tofile = VKA_ENV("DM_VK_UNPLACE_FILE", 0);
+    if (tofile) sparse = 1;   // a file staging copy writes only the pages that hold data; the rest stay sparse holes
     size_t pages = ((n - 1) >> 12) + 1, words = (pages + 63) >> 6, copied = 0;
     prun local_runs[MAXRUN], *pr = local_runs;
     int npr = prot_runs(s.lo, s.hi, pr, MAXRUN);
@@ -809,8 +826,10 @@ static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worke
         }
     }
     uint8_t *t = MAP_FAILED;
+    int tfd = -1;
     if (sparse) {
-        if (npr) t = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (npr && tofile) { tfd = giveback_file(n); if (tfd >= 0) { long r = syscall(__NR_mmap, NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, tfd, 0); if (r != -1) t = (uint8_t *)r; else { close(tfd); tfd = -1; } } }
+        if (t == MAP_FAILED && npr) t = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (t == MAP_FAILED) {
             if (pr != local_runs) free(pr);
             if (worker) nvn_dirty_give_unhold(untracked);
@@ -863,7 +882,7 @@ static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worke
     // pages in before the free (no hole, if the driver's free takes down only its last map). Checked after the free: a range the free took down anyway is [RED]
     void *elsewhere = NULL;
     int restored = 0;
-    if (!s.fd_alias && waited && t != MAP_FAILED && VKA_ENV("DM_VK_UNPLACE_REMAP", 0) && (vk.vkMapMemory(V.dev, s.mem, 0, VK_WHOLE_SIZE, 0, &elsewhere) || !elsewhere)) elsewhere = NULL;
+    if (!s.fd_alias && waited && t != MAP_FAILED && tfd < 0 && VKA_ENV("DM_VK_UNPLACE_REMAP", 0) && (vk.vkMapMemory(V.dev, s.mem, 0, VK_WHOLE_SIZE, 0, &elsewhere) || !elsewhere)) elsewhere = NULL;
     if (!s.fd_alias && !elsewhere) seg_free(&s, waited, fence);
     // Open: from the driver's vkFreeMemory, which takes the range down (above), to this mremap the guest range has a hole, and another thread's mmap(NULL) (the driver's,
     // libc's malloc: calls this library does not see) could be given part of it. The window is the few microseconds between the two calls, and it cannot be closed here:
@@ -876,21 +895,29 @@ static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worke
         VRED_ONCE("giving back pool memory %#lx+%#zx: no anonymous pages with its bytes: they are lost", (unsigned long)s.lo, n);
         sw_mmap_fixed(s.lo, n);
     } else {
-        void *dst = sw_mmap_fixed(s.lo, n);
-        restored = dst != MAP_FAILED;
-        if (!restored) {
-            VRED_ONCE("giving back pool memory %#lx+%#zx: fixed map failed (errno %d)", (unsigned long)s.lo, n, errno);
-        } else if (bits && copied < pages) {
-            for (size_t w = 0; w < words; w++) {
-                for (uint64_t b = bits[w]; b; b &= b - 1) {
-                    size_t off = (64 * w + __builtin_ctzll(b)) << 12;
-                    memcpy((uint8_t *)dst + off, t + off, n - off < 4096 ? n - off : 4096);
-                }
-            }
-        } else {
-            memcpy(dst, t, n);
+        void *dst = MAP_FAILED;
+        if (tfd >= 0) {   // the staging file already holds the bytes: map it over the range (no second copy, and the pages stay reclaimable file pages)
+            long r = syscall(__NR_mmap, s.lo, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, tfd, 0);
+            if (r == (long)s.lo) dst = (void *)r;
         }
+        if (dst == MAP_FAILED) {
+            dst = sw_mmap_fixed(s.lo, n);
+            restored = dst != MAP_FAILED;
+            if (!restored) {
+                VRED_ONCE("giving back pool memory %#lx+%#zx: fixed map failed (errno %d)", (unsigned long)s.lo, n, errno);
+            } else if (bits && copied < pages) {
+                for (size_t w = 0; w < words; w++) {
+                    for (uint64_t b = bits[w]; b; b &= b - 1) {
+                        size_t off = (64 * w + __builtin_ctzll(b)) << 12;
+                        memcpy((uint8_t *)dst + off, t + off, n - off < 4096 ? n - off : 4096);
+                    }
+                }
+            } else {
+                memcpy(dst, t, n);
+            }
+        } else restored = 1;
         munmap(t, n);
+        if (tfd >= 0) close(tfd);   // the mapping over the range keeps the unlinked file alive
     }
     if (s.fd_alias) seg_free(&s, waited, fence);
     if (elsewhere) {
@@ -915,10 +942,10 @@ static void unplace_after(const seg_t *sp, uint64_t fence, int waited, int worke
     uint64_t left = vka_mem_placed_bytes(NULL);
     static _Atomic unsigned nlog;
     if (atomic_load(&nlog) < 4 && atomic_fetch_add(&nlog, 1) < 4)
-        VLOGQ(mem, "pool memory %#lx+%#zx given back as anonymous memory (%.2f GiB placed)", (unsigned long)s.lo, n, left / 1073741824.0);
+        VLOGQ(mem, "pool memory %#lx+%#zx given back as %s memory (%.2f GiB placed)", (unsigned long)s.lo, n, tfd >= 0 && restored ? "file-backed" : "anonymous", left / 1073741824.0);
 }
 static void unplace(const seg_t *s) {
-    uint64_t fence = vka_fence_last();
+    uint64_t fence = vka_fence_queued();
     unplace_after(s, fence, vka_wait_done(fence, vka_hang_ns()) && !vka_hung(), 0);
 }
 static void unplace_all(segvec *v) { for (int i = 0; i < v->n; i++) { unplace(&v->s[i]); pend_done(v->s[i].lo, v->s[i].hi); } free(v->s); *v = (segvec){0}; }
@@ -1324,11 +1351,334 @@ uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
     return n;
 }
 
+// ---------- Hardware sparse virtual pool buffers (VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT | SPARSE_ALIASED_BIT) ----------
+// One contiguous sparse VkBuffer per NVN buffer virtual pool, aliasing placed physical segments' VkDeviceMemory directly via vkQueueBindSparse.
+// Gives multi-pool virtual SSBOs/VBs/IBs and gmem_map a single contiguous GPU address space with zero extra VRAM.
+enum { MAX_VBUF = 32 };
+typedef struct {
+    uint64_t base, len;
+    VkBuffer buf;
+    VkDeviceAddress bda;
+    uint64_t align;
+    uint32_t npages;
+    VkDeviceMemory *bound_mem;
+    uint64_t *bound_off;
+    VkDeviceMemory *pend_mem;
+    uint64_t *pend_off;
+    int pend_dirty;
+} vbuf_t;
+static vbuf_t g_vbuf[MAX_VBUF];
+static int g_nvbuf;
+static pthread_mutex_t g_vb_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_vb_synced_gen;
+static _Atomic int g_vb_count;
+
+static int vbuf_enabled(void) {
+    static int on = -1;
+    if (on < 0) on = V.sparse_buf && VKA_ENV("DM_VK_SPARSE_BUF", 1) != 0;
+    return on;
+}
+
+static vbuf_t *vbuf_ensure_locked(uint64_t base, uint64_t len) {
+    for (int i = 0; i < g_nvbuf; i++) if (g_vbuf[i].base == base) return g_vbuf[i].buf ? &g_vbuf[i] : NULL;
+    if (g_nvbuf >= MAX_VBUF || !len) return NULL;
+    uint64_t maxsz = V.props.limits.sparseAddressSpaceSize;
+    if (maxsz && len > maxsz / 4) return NULL;
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
+        VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+        (V.bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
+    VkBufferCreateInfo bi = {
+        VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT | (V.sparse_aliased ? VK_BUFFER_CREATE_SPARSE_ALIASED_BIT : 0),
+        .size = len, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &buf);
+    if (r) { VRED_ONCE("sparse virtual buffer %#llx+%#llx: vkCreateBuffer %d", (unsigned long long)base, (unsigned long long)len, r); return NULL; }
+    VkMemoryRequirements mr;
+    vk.vkGetBufferMemoryRequirements(V.dev, buf, &mr);
+    uint64_t align = mr.alignment ? mr.alignment : 65536;
+    if (align < 4096 || (align & (align - 1))) align = 65536;
+    if (V.guest_type == UINT32_MAX || !(mr.memoryTypeBits >> V.guest_type & 1) || (len & (align - 1))) {
+        VRED_ONCE("sparse virtual buffer %#llx+%#llx: incompatible memoryTypeBits %#x (guest %u) or align %llu",
+                  (unsigned long long)base, (unsigned long long)len, mr.memoryTypeBits, V.guest_type, (unsigned long long)align);
+        vk.vkDestroyBuffer(V.dev, buf, NULL);
+        return NULL;
+    }
+    VkDeviceAddress bda = 0;
+    if (V.bda) {
+        VkBufferDeviceAddressInfo bdi = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buf};
+        bda = vk.vkGetBufferDeviceAddress(V.dev, &bdi);
+    }
+    uint32_t npages = (uint32_t)(len / align);
+    VkDeviceMemory *bm = calloc(npages, sizeof *bm);
+    uint64_t *bo = calloc(npages, sizeof *bo);
+    if (!bm || !bo) { free(bm); free(bo); vk.vkDestroyBuffer(V.dev, buf, NULL); return NULL; }
+    vbuf_t *vb = &g_vbuf[g_nvbuf++];
+    *vb = (vbuf_t){.base = base, .len = len, .buf = buf, .bda = bda, .align = align, .npages = npages, .bound_mem = bm, .bound_off = bo};
+    atomic_store_explicit(&g_vb_count, g_nvbuf, memory_order_release);
+    atomic_fetch_add(&g_vb_gen, 1);
+    VLOGQ(mem, "sparse virtual buffer %#llx+%#llx (%.0f MiB): VkBuffer created (align %llu KiB, %u pages, bda %#llx)",
+          (unsigned long long)base, (unsigned long long)len, len / 1048576.0, (unsigned long long)(align >> 10), npages, (unsigned long long)bda);
+    return vb;
+}
+
+typedef struct { uint64_t base[MAX_VBUF], len[MAX_VBUF]; int n; } vbuf_pool_snap_t;
+static void vbuf_pool_snap_cb(uint64_t base, uint64_t len, void *arg) {
+    vbuf_pool_snap_t *s = (vbuf_pool_snap_t *)arg;
+    if (s->n < MAX_VBUF) { s->base[s->n] = base; s->len[s->n] = len; s->n++; }
+}
+
+void vka_vbuf_drop(uint64_t base) {
+    if (!atomic_load_explicit(&g_vb_count, memory_order_acquire)) return;
+    VkBuffer old_buf = VK_NULL_HANDLE;
+    VkDeviceMemory *old_bm = NULL, *old_pm = NULL;
+    uint64_t *old_bo = NULL, *old_po = NULL;
+    pthread_mutex_lock(&V.qmu);
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf; i++) {
+        if (g_vbuf[i].base == base) {
+            old_buf = g_vbuf[i].buf; old_bm = g_vbuf[i].bound_mem; old_bo = g_vbuf[i].bound_off;
+            old_pm = g_vbuf[i].pend_mem; old_po = g_vbuf[i].pend_off;
+            g_vbuf[i] = g_vbuf[--g_nvbuf];
+            atomic_store_explicit(&g_vb_count, g_nvbuf, memory_order_release);
+            atomic_fetch_add(&g_vb_gen, 1);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_vb_mu);
+    if (old_buf) {
+        if (!vka_hung()) vk.vkQueueWaitIdle(V.q);
+        vk.vkDestroyBuffer(V.dev, old_buf, NULL);
+        free(old_bm); free(old_bo); free(old_pm); free(old_po);
+    }
+    pthread_mutex_unlock(&V.qmu);
+}
+
+static void vka_vbuf_unbind_mem(VkDeviceMemory mem) {
+    if (!mem || !atomic_load_explicit(&g_vb_count, memory_order_acquire)) return;
+    pthread_mutex_lock(&V.qmu);
+    pthread_mutex_lock(&g_vb_mu);
+    VkSparseBufferMemoryBindInfo info[MAX_VBUF];
+    uint32_t ninfo = 0;
+    VkSparseMemoryBind *binds = NULL;
+    uint32_t nbinds = 0, cap = 0;
+    uint32_t starts[MAX_VBUF];
+    for (int i = 0; i < g_nvbuf; i++) {
+        vbuf_t *vb = &g_vbuf[i];
+        if (!vb->buf) continue;
+        uint32_t b0 = nbinds;
+        for (uint32_t p = 0; p < vb->npages; ) {
+            if (vb->bound_mem[p] != mem) { p++; continue; }
+            uint32_t q = p + 1;
+            while (q < vb->npages && vb->bound_mem[q] == mem) q++;
+            if (nbinds == cap) { cap = cap ? cap * 2 : 64; binds = realloc(binds, (size_t)cap * sizeof *binds); }
+            binds[nbinds++] = (VkSparseMemoryBind){.resourceOffset = (uint64_t)p * vb->align, .size = (uint64_t)(q - p) * vb->align, .memory = VK_NULL_HANDLE, .memoryOffset = 0};
+            for (uint32_t k = p; k < q; k++) { vb->bound_mem[k] = VK_NULL_HANDLE; vb->bound_off[k] = 0; }
+            p = q;
+        }
+        if (nbinds > b0) {
+            starts[ninfo] = b0;
+            info[ninfo++] = (VkSparseBufferMemoryBindInfo){.buffer = vb->buf, .bindCount = nbinds - b0};
+        }
+    }
+    if (ninfo && !vka_hung()) {
+        for (uint32_t i = 0; i < ninfo; i++) info[i].pBinds = &binds[starts[i]];
+        vk.vkQueueWaitIdle(V.q);
+        VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .bufferBindCount = ninfo, .pBufferBinds = info};
+        vk.vkQueueBindSparse(V.q, 1, &bi, VK_NULL_HANDLE);
+        vk.vkQueueWaitIdle(V.q);
+        atomic_store_explicit(&g_vb_synced_gen, 0, memory_order_release);
+    }
+    free(binds);
+    pthread_mutex_unlock(&g_vb_mu);
+    pthread_mutex_unlock(&V.qmu);
+}
+
+typedef struct { uintptr_t lo, hi; VkDeviceMemory mem; uint32_t head; } sg_snap_t;
+typedef struct { uint64_t base, len, align; uint32_t npages; } vbuf_snap_t;
+typedef struct {
+    const sg_snap_t *sg; int nsg;
+    const vbuf_snap_t *vb; int nvb;
+    VkDeviceMemory **dmem; uint64_t **doff;
+} vbuf_sync_ctx;
+
+static void vbuf_sync_walk_cb(uint64_t va_lo, uint64_t va_hi, uint64_t phys_lo, void *arg) {
+    vbuf_sync_ctx *c = (vbuf_sync_ctx *)arg;
+    int vi = -1;
+    for (int i = 0; i < c->nvb; i++) if (c->vb[i].npages && va_lo >= c->vb[i].base && va_lo < c->vb[i].base + c->vb[i].len) { vi = i; break; }
+    if (vi < 0) return;
+    const vbuf_snap_t *vb = &c->vb[vi];
+    uint64_t al = vb->align;
+    uint64_t vlim = vb->base + vb->len;
+    if (va_hi > vlim) va_hi = vlim;
+    while (va_lo < va_hi) {
+        int l = 0, h = c->nsg - 1, hit = -1;
+        while (l <= h) {
+            int m = (l + h) / 2;
+            if (phys_lo < c->sg[m].lo) h = m - 1;
+            else if (phys_lo >= c->sg[m].hi) l = m + 1;
+            else { hit = m; break; }
+        }
+        if (hit >= 0) {
+            uint64_t avail = c->sg[hit].hi - phys_lo;
+            uint64_t take = va_hi - va_lo; if (take > avail) take = avail;
+            uint64_t voff = va_lo - vb->base;
+            uint64_t moff = (phys_lo - c->sg[hit].lo) + c->sg[hit].head;
+            uint64_t a0 = (voff + al - 1) & ~(al - 1), a1 = (voff + take) & ~(al - 1);
+            if (a1 > a0 && ((moff + (a0 - voff)) & (al - 1)) == 0) {
+                uint64_t m0 = moff + (a0 - voff);
+                uint32_t p0 = (uint32_t)(a0 / al), np = (uint32_t)((a1 - a0) / al);
+                for (uint32_t k = 0; k < np && p0 + k < vb->npages; k++) {
+                    c->dmem[vi][p0 + k] = c->sg[hit].mem;
+                    c->doff[vi][p0 + k] = m0 + (uint64_t)k * al;
+                }
+            }
+            if (((voff | take | moff) & (al - 1)) != 0) {
+                static _Atomic int nw;
+                if (atomic_fetch_add(&nw, 1) < 4) VLOGQ(mem, "sparse virtual buffer %#llx: partial/unaligned run voff=%#llx len=%#llx moff=%#llx (align %#llx)",
+                                                        (unsigned long long)vb->base, (unsigned long long)voff, (unsigned long long)take, (unsigned long long)moff, (unsigned long long)al);
+            }
+            va_lo += take; phys_lo += take;
+        } else {
+            if (l >= c->nsg) break;
+            uint64_t gap = c->sg[l].lo - phys_lo;
+            if (gap >= va_hi - va_lo) break;
+            va_lo += gap; phys_lo += gap;
+        }
+    }
+}
+
+extern void nvn_sparse_walk_runs(void (*fn)(uint64_t va_lo, uint64_t va_hi, uint64_t phys_lo, void *ctx), void *ctx);
+extern int nvn_sparse_pool_range(uint64_t a, uint64_t *base, uint64_t *len);
+extern void nvn_sparse_walk_buf_pools(void (*fn)(uint64_t base, uint64_t len, void *ctx), void *ctx);
+
+int vka_vbuf_collect(VkSparseBufferMemoryBindInfo **out_info, uint32_t *out_ninfo, VkSparseMemoryBind **out_binds, uint64_t *out_gen) {
+    *out_info = NULL; *out_ninfo = 0; *out_binds = NULL; *out_gen = 0;
+    if (!vbuf_enabled() || !atomic_load_explicit(&g_vb_count, memory_order_acquire)) return 0;
+    uint64_t gen = vka_mem_gen();
+    if (gen == atomic_load_explicit(&g_vb_synced_gen, memory_order_acquire)) return 0;
+    // Snapshot physical segments under g_rw alone
+    pthread_rwlock_rdlock(&g_rw);
+    int nsg = g_nsg;
+    sg_snap_t *sg = nsg ? malloc((size_t)nsg * sizeof *sg) : NULL;
+    int ksg = 0;
+    if (sg) for (int i = 0; i < nsg; i++) if (g_sg[i].mem) sg[ksg++] = (sg_snap_t){g_sg[i].lo, g_sg[i].hi, g_sg[i].mem, g_sg[i].head};
+    pthread_rwlock_unlock(&g_rw);
+    if (!sg) return 0;
+
+    // Snapshot active sparse virtual buffers under g_vb_mu alone so g_vb_mu and g_vp_mu never nest.
+    vbuf_snap_t vbs[MAX_VBUF];
+    int nvb = 0;
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf && nvb < MAX_VBUF; i++) {
+        if (!g_vbuf[i].buf) continue;
+        vbs[nvb++] = (vbuf_snap_t){g_vbuf[i].base, g_vbuf[i].len, g_vbuf[i].align, g_vbuf[i].npages};
+    }
+    pthread_mutex_unlock(&g_vb_mu);
+    if (!nvb) { free(sg); atomic_store_explicit(&g_vb_synced_gen, gen, memory_order_release); return 0; }
+    VkDeviceMemory *dmem[MAX_VBUF] = {0};
+    uint64_t *doff[MAX_VBUF] = {0};
+    int ok_alloc = 1;
+    for (int i = 0; i < nvb; i++) {
+        dmem[i] = calloc(vbs[i].npages, sizeof *dmem[i]);
+        doff[i] = calloc(vbs[i].npages, sizeof *doff[i]);
+        if (!dmem[i] || !doff[i]) { ok_alloc = 0; break; }
+    }
+    if (!ok_alloc) {
+        for (int i = 0; i < nvb; i++) { free(dmem[i]); free(doff[i]); }
+        free(sg); return 0;
+    }
+    vbuf_sync_ctx ctx = {sg, ksg, vbs, nvb, dmem, doff};
+    nvn_sparse_walk_runs(vbuf_sync_walk_cb, &ctx);
+
+    VkSparseBufferMemoryBindInfo *infos = calloc((size_t)nvb, sizeof *infos);
+    uint32_t starts[MAX_VBUF];
+    VkSparseMemoryBind *binds = NULL;
+    uint32_t ninfo = 0, nbinds = 0, cap = 0;
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < nvb; i++) {
+        vbuf_t *vb = NULL;
+        for (int j = 0; j < g_nvbuf; j++) if (g_vbuf[j].buf && g_vbuf[j].base == vbs[i].base && g_vbuf[j].npages == vbs[i].npages) { vb = &g_vbuf[j]; break; }
+        if (!vb) { free(dmem[i]); free(doff[i]); continue; }
+        uint32_t b0 = nbinds;
+        for (uint32_t p = 0; p < vb->npages; ) {
+            if (dmem[i][p] == vb->bound_mem[p] && (!dmem[i][p] || doff[i][p] == vb->bound_off[p])) { p++; continue; }
+            VkDeviceMemory m = dmem[i][p];
+            uint64_t mo = doff[i][p];
+            uint32_t q = p + 1;
+            while (q < vb->npages &&
+                   !(dmem[i][q] == vb->bound_mem[q] && (!dmem[i][q] || doff[i][q] == vb->bound_off[q])) &&
+                   dmem[i][q] == m && (!m || doff[i][q] == mo + (uint64_t)(q - p) * vb->align)) q++;
+            if (nbinds == cap) { cap = cap ? cap * 2 : 256; binds = realloc(binds, (size_t)cap * sizeof *binds); }
+            binds[nbinds++] = (VkSparseMemoryBind){.resourceOffset = (uint64_t)p * vb->align, .size = (uint64_t)(q - p) * vb->align, .memory = m, .memoryOffset = m ? mo : 0};
+            p = q;
+        }
+        free(vb->pend_mem); free(vb->pend_off);
+        vb->pend_mem = NULL; vb->pend_off = NULL; vb->pend_dirty = 0;
+        if (nbinds > b0) {
+            starts[ninfo] = b0;
+            infos[ninfo++] = (VkSparseBufferMemoryBindInfo){.buffer = vb->buf, .bindCount = nbinds - b0};
+            vb->pend_mem = dmem[i]; vb->pend_off = doff[i]; vb->pend_dirty = 1;
+        } else {
+            free(dmem[i]); free(doff[i]);
+        }
+    }
+    pthread_mutex_unlock(&g_vb_mu);
+    free(sg);
+    if (!ninfo) {
+        free(infos); free(binds);
+        atomic_store_explicit(&g_vb_synced_gen, gen, memory_order_release);
+        return 0;
+    }
+    for (uint32_t i = 0; i < ninfo; i++) infos[i].pBinds = &binds[starts[i]];
+    *out_info = infos; *out_ninfo = ninfo; *out_binds = binds; *out_gen = gen;
+    static uint64_t nbatches, ntotal;
+    nbatches++; ntotal += nbinds;
+    if (nbatches <= 8 || !(nbatches & 63)) VLOGQ(mem, "sparse virtual buffers: queued %u binds across %u pools (%llu batches, %llu binds total)", nbinds, ninfo, (unsigned long long)nbatches, (unsigned long long)ntotal);
+    return 1;
+}
+
+void vka_vbuf_commit(uint64_t gen, int ok) {
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf; i++) {
+        vbuf_t *vb = &g_vbuf[i];
+        if (!vb->pend_dirty) continue;
+        if (ok) {
+            free(vb->bound_mem); free(vb->bound_off);
+            vb->bound_mem = vb->pend_mem; vb->bound_off = vb->pend_off;
+        } else {
+            free(vb->pend_mem); free(vb->pend_off);
+        }
+        vb->pend_mem = NULL; vb->pend_off = NULL; vb->pend_dirty = 0;
+    }
+    if (ok) atomic_store_explicit(&g_vb_synced_gen, gen, memory_order_release);
+    pthread_mutex_unlock(&g_vb_mu);
+}
+
 // GPU-only operands may name a sparse reservation. Keep CPU-visible lookups strict: success there
-// also authorizes a direct load from the original address. Both the mapping and VkBuffer must cover the run.
+// also authorizes a direct load from the original address. When hardware sparse residency buffers are
+// available, resolve buffer virtual pools to one contiguous sparse VkBuffer spanning all physical chunks.
 extern uint64_t nvn_sparse_buffer_run(uint64_t a, uint64_t n, uint64_t *physical);
 uint64_t vka_buffer_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, uint64_t *physical) {
     uint64_t p = addr, n = vka_addr_run(addr, len, buf, off);
+    if (!n && vbuf_enabled()) {
+        uint64_t vbase = 0, vlen = 0;
+        if (nvn_sparse_pool_range(addr, &vbase, &vlen)) {
+            pthread_mutex_lock(&g_vb_mu);
+            vbuf_t *vb = vbuf_ensure_locked(vbase, vlen);
+            if (vb && vb->buf && addr >= vb->base && addr < vb->base + vb->len) {
+                uint64_t vo = addr - vb->base;
+                uint64_t avail = vb->len - vo;
+                n = len < avail ? len : avail;
+                *buf = vb->buf; *off = vo; p = addr;
+            }
+            pthread_mutex_unlock(&g_vb_mu);
+        }
+    }
     if (!n) {
         n = nvn_sparse_buffer_run(addr, len, &p);
         if (n) n = vka_addr_run(p, n, buf, off);
@@ -1359,13 +1709,85 @@ uint64_t vka_mem_sink(void) {
     return bda;   // (kept for the process's life)
 }
 
-// The placed segments in address order (raw global memory's table, vka_draw.c gmem_map): at most max, the count returned
+// The placed segments in address order (raw global memory's table, vka_draw.c gmem_map): at most max, the count returned.
+// Uses one contiguous sparse VkBuffer BDA per buffer virtual pool when available, plus per-run physical BDA fallback for any remaining virtual runs.
+typedef struct {
+    uint64_t *lo, *hi, *bda;
+    int n_phys, n, max, dropped;
+    uint64_t skip_lo[MAX_VBUF], skip_hi[MAX_VBUF]; int nskip;
+} gmem_virt_ctx;
+static void gmem_virt_emit(uint64_t va_lo, uint64_t va_hi, uint64_t phys_lo, void *arg) {
+    gmem_virt_ctx *c = (gmem_virt_ctx *)arg;
+    for (int i = 0; i < c->nskip; i++) if (va_lo >= c->skip_lo[i] && va_lo < c->skip_hi[i]) return;
+    while (va_lo < va_hi) {
+        // Binary search phys_lo in the sorted physical segments [0 .. n_phys)
+        int l = 0, h = c->n_phys - 1, hit = -1;
+        while (l <= h) {
+            int m = (l + h) / 2;
+            if (phys_lo < c->lo[m]) h = m - 1;
+            else if (phys_lo >= c->hi[m]) l = m + 1;
+            else { hit = m; break; }
+        }
+        if (hit >= 0) {
+            uint64_t avail = c->hi[hit] - phys_lo;
+            uint64_t take = va_hi - va_lo; if (take > avail) take = avail;
+            if (c->n < c->max) {
+                uint64_t vbda = c->bda[hit] + (phys_lo - c->lo[hit]);
+                // Merge with previous virtual entry if contiguous in both virtual address and BDA
+                if (c->n > c->n_phys && c->hi[c->n - 1] == va_lo && c->bda[c->n - 1] + (c->hi[c->n - 1] - c->lo[c->n - 1]) == vbda) {
+                    c->hi[c->n - 1] = va_lo + take;
+                } else {
+                    c->lo[c->n] = va_lo; c->hi[c->n] = va_lo + take; c->bda[c->n] = vbda; c->n++;
+                }
+            } else { c->dropped++; }
+            va_lo += take; phys_lo += take;
+        } else {
+            // Skip past unplaced physical gap to next physical segment (l is insertion point)
+            if (l >= c->n_phys) break;
+            uint64_t gap = c->lo[l] - phys_lo;
+            if (gap >= va_hi - va_lo) break;
+            va_lo += gap; phys_lo += gap;
+        }
+    }
+}
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     pthread_rwlock_rdlock(&g_rw);
     int n = 0; for (int i = 0; i < g_nsg && n < max; i++) if (g_sg[i].bda) { lo[n] = g_sg[i].lo; hi[n] = g_sg[i].hi; bda[n] = g_sg[i].bda; n++; }
     if (n == max && n < g_nsg) VRED_ONCE("more than %d placed segments: raw global memory sees the first %d", max, max);
     pthread_rwlock_unlock(&g_rw);
-    return n;
+    gmem_virt_ctx ctx = {lo, hi, bda, n, n, max, 0};
+    int nvbuf_emitted = 0;
+    if (vbuf_enabled()) {
+        vbuf_pool_snap_t snap = {0};
+        nvn_sparse_walk_buf_pools(vbuf_pool_snap_cb, &snap);
+        pthread_mutex_lock(&g_vb_mu);
+        for (int i = 0; i < snap.n; i++) vbuf_ensure_locked(snap.base[i], snap.len[i]);
+        for (int i = 0; i < g_nvbuf && ctx.n < max; i++) {
+            const vbuf_t *vb = &g_vbuf[i];
+            if (!vb->buf || !vb->bda) continue;
+            lo[ctx.n] = vb->base; hi[ctx.n] = vb->base + vb->len; bda[ctx.n] = vb->bda; ctx.n++;
+            ctx.skip_lo[ctx.nskip] = vb->base; ctx.skip_hi[ctx.nskip] = vb->base + vb->len; ctx.nskip++;
+            nvbuf_emitted++;
+        }
+        pthread_mutex_unlock(&g_vb_mu);
+    }
+    if (n > 0) nvn_sparse_walk_runs(gmem_virt_emit, &ctx);
+    if (ctx.dropped) VRED_ONCE("raw global memory table full (%d entries): %d virtual pool runs did not fit", max, ctx.dropped);
+    if (ctx.n > n) {
+        static int max_vlogged, last_nvbuf;
+        int nv = ctx.n - n;
+        if (nv > max_vlogged + 64 || !max_vlogged || nvbuf_emitted != last_nvbuf) {
+            max_vlogged = nv; last_nvbuf = nvbuf_emitted;
+            VLOGQ(mem, "gmem_map: %d physical + %d sparse virtual (%d hardware vbufs) (%d total of %d)", n, nv, nvbuf_emitted, ctx.n, max);
+        }
+        for (int i = n; i < ctx.n; i++) {
+            uint64_t tl = lo[i], th = hi[i], tb = bda[i];
+            int j = i - 1;
+            while (j >= 0 && lo[j] > tl) { lo[j + 1] = lo[j]; hi[j + 1] = hi[j]; bda[j + 1] = bda[j]; j--; }
+            lo[j + 1] = tl; hi[j + 1] = th; bda[j + 1] = tb;
+        }
+    }
+    return ctx.n;
 }
 
 // ---------- Pools ----------

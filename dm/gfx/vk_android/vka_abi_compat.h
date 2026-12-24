@@ -16,10 +16,11 @@
 // headers and this line is raised (the unit test t_android_shlib fails meanwhile)
 #define VKA_ABI_COMPAT_FOR "4e5aa1485a71"
 // The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable)
-#define DMSH_VK_ABI_COMPAT "30a7ebc749cc 4fbeb79f5ab7 228b73bd10f6 674db0a4ff79"
+#define DMSH_VK_ABI_COMPAT "4c47a898ec82 30a7ebc749cc 4fbeb79f5ab7 228b73bd10f6 674db0a4ff79"
 
 typedef struct { const char *abi; unsigned differs; } vka_abi_compat_row;
 static const vka_abi_compat_row vka_abi_compat[] = {
+    {"4c47a898ec82", 0},   // v-c90a19bdcec7 (pre-broken-SBUF_UBO-c24-promotion, 8192 gmem entries / hint_shift 21)
     {"30a7ebc749cc", 0},   // standalone raw samplers have no companion texture offset (soff is 0xffff)
     {"4fbeb79f5ab7", 0},   // binding records predating the raw sampler flag always have that bit clear
     // Before the image handles in uniform buffers (2026-11-13; Vulkan chains up to 65883461079b): the headers differ only in the kind added (dmsh_abi_vk.h

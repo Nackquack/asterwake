@@ -27,7 +27,15 @@ final class Lsfg {
     private Lsfg() {}
 
     /** The places looked in, in order; then the app's own folders */
-    static final String[] KNOWN = {"/storage/emulated/0/Documents/Emulation/bios/Lossless.dll", "/storage/emulated/0/Switch2/Lossless.dll", "/storage/emulated/0/Download/Lossless.dll"};
+    static final String[] KNOWN = {
+        "/storage/emulated/0/Games/Lossless/Lossless.dll",
+        "/storage/emulated/0/games/Lossless/Lossless.dll",
+        "/storage/emulated/0/Games/Lossless/lossless.dll",
+        "/storage/emulated/0/games/Lossless/lossless.dll",
+        "/storage/emulated/0/Documents/Emulation/bios/Lossless.dll",
+        "/storage/emulated/0/Switch2/Lossless.dll",
+        "/storage/emulated/0/Download/Lossless.dll",
+    };
     static final int[] FLOWS = {25, 50, 75, 100};
 
     /** The main screen's display modes in Hz (the game's window is on it), or null. What PanelRates offers frame generation's choices from */

@@ -1911,6 +1911,131 @@ fail:
 #undef FAIL
 }
 
+// vka_spv_img_finite: compute-shader counterpart to vka_spv_fout_finite — sanitizes float/fvec OpImageWrite texels (NaN/Inf -> 0).
+uint32_t *vka_spv_img_finite(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn) {
+#define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    enum { OpImgWrite = 99 };
+    uint32_t *ty = NULL, *val_n = NULL; vec_t o = {0};
+    if (err && errn) err[0] = 0;
+    if (sites) *sites = 0;
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3];
+    if (!(ty = calloc(bound, 4)) || !(val_n = calloc(bound, 4))) FAIL("out of memory");
+    uint32_t t_f32 = 0, t_bool = 0, t_fvec[5] = {0}, t_bvec[5] = {0};
+    size_t first_fn = nw;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) FAIL("bad instruction at word %zu", i);
+        if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32 && w[i + 1] < bound) { t_f32 = w[i + 1]; ty[t_f32] = 1; t_fvec[1] = t_f32; }
+        else if (op == OpTypeBool && len >= 2) t_bool = w[i + 1];
+        else if (op == OpTypeVector && len >= 4 && w[i + 3] >= 2 && w[i + 3] <= 4 && w[i + 1] < bound) {
+            if (w[i + 2] == t_f32 && t_f32) { ty[w[i + 1]] = w[i + 3]; t_fvec[w[i + 3]] = w[i + 1]; }
+            if (w[i + 2] == t_bool && t_bool) t_bvec[w[i + 3]] = w[i + 1];
+        }
+        else if (op == OpFunction && first_fn == nw) first_fn = i;
+        else if (first_fn < nw && len >= 3 && op != OpStore && op != OpImgWrite && op != 8 && op != 56 && op != 224 && op != 225 &&
+                 (op < 245 || op > 254) && w[i + 1] < bound && ty[w[i + 1]] && w[i + 2] < bound)
+            val_n[w[i + 2]] = ty[w[i + 1]];
+        i += len;
+    }
+    uint32_t need = 0; int nsites = 0;
+    for (size_t i = first_fn; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpImgWrite && len >= 4 && w[i + 3] < bound && val_n[w[i + 3]]) { need |= 1u << val_n[w[i + 3]]; nsites++; }
+        i += len;
+    }
+    if (!nsites) { free(ty); free(val_n); return NULL; }
+    uint32_t nb = bound, mk_bool = 0, mk_bvec[5] = {0}, zero[5] = {0};
+    if (!t_bool) t_bool = mk_bool = nb++;
+    for (int n = 2; n <= 4; n++) if ((need >> n & 1) && !t_bvec[n]) t_bvec[n] = mk_bvec[n] = nb++;
+    t_bvec[1] = t_bool;
+    for (int n = 1; n <= 4; n++) if (need >> n & 1) { if (!t_fvec[n]) FAIL("no float type of %d components", n); zero[n] = nb++; }
+    if (!put_n(&o, w, 5)) FAIL("out of memory");
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; const uint32_t *in = w + i;
+        if (i == first_fn) {
+            if (mk_bool) { uint32_t x[2] = {2u << 16 | OpTypeBool, mk_bool}; if (!put_n(&o, x, 2)) FAIL("out of memory"); }
+            for (int n = 2; n <= 4; n++) if (mk_bvec[n]) { uint32_t x[4] = {4u << 16 | OpTypeVector, mk_bvec[n], t_bool, (uint32_t)n}; if (!put_n(&o, x, 4)) FAIL("out of memory"); }
+            for (int n = 1; n <= 4; n++) if (zero[n]) { uint32_t x[3] = {3u << 16 | OpConstantNull, t_fvec[n], zero[n]}; if (!put_n(&o, x, 3)) FAIL("out of memory"); }
+        }
+        if (i >= first_fn && op == OpImgWrite && len >= 4 && w[i + 3] < bound && val_n[w[i + 3]]) {
+            uint32_t n = val_n[w[i + 3]], a = nb++, b = nb++, c = nb++, d = nb++;
+            uint32_t x[19] = {4u << 16 | OpIsNan, t_bvec[n], a, w[i + 3], 4u << 16 | OpIsInf, t_bvec[n], b, w[i + 3], 5u << 16 | OpLogicalOr, t_bvec[n], c, a, b,
+                              6u << 16 | OpSelect, t_fvec[n], d, c, zero[n], w[i + 3]};
+            if (!put_n(&o, x, 19) || !put_n(&o, in, len)) FAIL("out of memory");
+            o.w[o.n - len + 3] = d;
+            i += len; continue;
+        }
+        if (!put_n(&o, in, len)) FAIL("out of memory");
+        i += len;
+    }
+    o.w[3] = nb;
+    free(ty); free(val_n);
+    if (sites) *sites = nsites;
+    *out_nw = o.n; return o.w;
+fail:
+    free(ty); free(val_n); free(o.w);
+    return NULL;
+#undef FAIL
+}
+
+// vka_spv_atomic_coherent: add OpDecorate <var> Coherent on Uniform/StorageBuffer variables touched by OpAtomic* so persistent-thread spinlocks see cross-workgroup writes.
+// Also detects persistent-thread work-queue compute shaders (no WorkgroupId/GlobalInvocationId/NumWorkgroups, has OpLoopMerge + OpAtomicExchange/CompareExchange/UMin on SSBO).
+uint32_t *vka_spv_atomic_coherent(const uint32_t *w, size_t nw, size_t *out_nw, int *vars, int *persistent, int do_patch, char *err, size_t errn) {
+#define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    enum { DecBuiltIn = 11, DecCoherent = 23, SCUniform_ = 2, SCStorageBuffer_ = 12,
+           BI_NumWorkgroups = 24, BI_WorkgroupId = 26, BI_GlobalInvocationId = 28,
+           OpLoopMerge_ = 246 };
+    uint32_t *root = NULL; uint8_t *has_coh = NULL, *need_coh = NULL; vec_t o = {0};
+    if (err && errn) err[0] = 0;
+    if (vars) *vars = 0;
+    if (persistent) *persistent = 0;
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3];
+    if (!(root = calloc(bound, 4)) || !(has_coh = calloc(bound, 1)) || !(need_coh = calloc(bound, 1))) FAIL("out of memory");
+    size_t ins_at = 0, first_fn = nw;
+    int uses_wg_id = 0, has_loop = 0, has_spin_atomic = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) FAIL("bad instruction at word %zu", i);
+        if (op == OpDecorate && len >= 3 && w[i + 1] < bound && w[i + 2] == DecCoherent) has_coh[w[i + 1]] = 1;
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn &&
+            (w[i + 3] == BI_NumWorkgroups || w[i + 3] == BI_WorkgroupId || w[i + 3] == BI_GlobalInvocationId)) uses_wg_id = 1;
+        if (op == OpMemberDecorate && len >= 5 && w[i + 3] == DecBuiltIn &&
+            (w[i + 4] == BI_NumWorkgroups || w[i + 4] == BI_WorkgroupId || w[i + 4] == BI_GlobalInvocationId)) uses_wg_id = 1;
+        if (!ins_at && ((op >= 19 && op <= 39) || op == OpVariable || op == OpFunction)) ins_at = i;
+        if (op == OpFunction && first_fn == nw) first_fn = i;
+        if (first_fn == nw && op == OpVariable && len >= 4 && w[i + 2] < bound && (w[i + 3] == SCUniform_ || w[i + 3] == SCStorageBuffer_)) root[w[i + 2]] = w[i + 2];
+        if (first_fn < nw) {
+            if (op == OpLoopMerge_) has_loop = 1;
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 2] < bound && w[i + 3] < bound && root[w[i + 3]]) root[w[i + 2]] = root[w[i + 3]];
+            else if (op == 228 && len >= 2 && w[i + 1] < bound && root[w[i + 1]]) need_coh[root[w[i + 1]]] = 1;
+            else if (op >= 227 && op <= 242 && op != 228 && len >= 4 && w[i + 3] < bound && root[w[i + 3]]) {
+                need_coh[root[w[i + 3]]] = 1;
+                if (op == 229 || op == 230 || op == 237) has_spin_atomic = 1;
+            }
+        }
+        i += len;
+    }
+    if (persistent && !uses_wg_id && has_loop && has_spin_atomic) *persistent = 1;
+    int nvars = 0;
+    for (uint32_t id = 0; id < bound; id++) if (need_coh[id] && !has_coh[id]) nvars++;
+    if (!do_patch || !nvars || !ins_at) { free(root); free(has_coh); free(need_coh); return NULL; }
+    if (!put_n(&o, w, ins_at)) FAIL("out of memory");
+    for (uint32_t id = 0; id < bound; id++) if (need_coh[id] && !has_coh[id]) {
+        uint32_t d[3] = {3u << 16 | OpDecorate, id, DecCoherent};
+        if (!put_n(&o, d, 3)) FAIL("out of memory");
+    }
+    if (!put_n(&o, w + ins_at, nw - ins_at)) FAIL("out of memory");
+    free(root); free(has_coh); free(need_coh);
+    if (vars) *vars = nvars;
+    *out_nw = o.n; return o.w;
+fail:
+    free(root); free(has_coh); free(need_coh); free(o.w);
+    return NULL;
+#undef FAIL
+}
+
 // vka_spv_i64_ptr: physical storage buffer pointers made without 64-bit integers. The translator makes a raw global memory access's pointer from the address's two
 // 32-bit words: OpCompositeConstruct uvec2 (lo, hi), OpBitcast to a 64-bit integer, OpConvertUToPtr. That is the only 64-bit integer such a module has, yet it
 // declares Int64 for it, which a device that reports shaderInt64 = 0 does not take (Qualcomm's 512.676 on the Adreno 740 refuses most such pipelines with -13).

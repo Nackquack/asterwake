@@ -1697,7 +1697,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         if (!vka_scratch(wb * rows * (size_t)nz, al * 16, &s)) return;
         for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) memcpy(s.ptr + (z * rows + y) * wb, k->data + z * ki + y * kr, wb);
         b = s.buf; o = s.off; row = wb; img = wb * rows;
-    } else if (!vka_addr(c->src, span, &b, &o, NULL)) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
+    } else if (vka_buffer_run(c->src, span, &b, &o, NULL) < span) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
     int bounce = o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets and layers a whole number of rows apart
     if (bounce) {
         size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
@@ -2047,7 +2047,7 @@ static void dlss_eval(const p_dlss *o) {
 #if VKA_MLFG
             if (capture) g_mlfg_recorded |= vka_mlfg_capture(g_cb, o, s, d, z, m, mode, g_job_frame_set ? g_job_frame : g_frame, g_frame);
 #endif
-            g_stat_ops++; return;
+            g_stat_ops++; n++; return;
         }
         mode = 2;
     }
@@ -2059,7 +2059,7 @@ static void dlss_eval(const p_dlss *o) {
 #if VKA_MLFG
             if (capture) g_mlfg_recorded |= vka_mlfg_capture(g_cb, o, s, d, z, m, mode, g_job_frame_set ? g_job_frame : g_frame, g_frame);
 #endif
-            g_stat_ops++; return;
+            g_stat_ops++; n++; return;
         }
 #endif
         mode = 3;
@@ -2079,7 +2079,7 @@ static void dlss_eval(const p_dlss *o) {
             vka_tex_drop(m); vka_tex_drop(z);
         }
 #endif
-        g_stat_ops++; return;
+        g_stat_ops++; n++; return;
     }
     if (in_srgb != enc) {   // the bilinear scale through the decoding view, encoded for an sRGB output: a blit would carry one texture's encoding into the other
         VkImageView v = (s->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && s->samples == 1 && !s->f.kind ? vka_view(s, sfmt ? sfmt : s->f.view, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, sl, 1, 0, 1, NULL) : VK_NULL_HANDLE;
@@ -2111,8 +2111,7 @@ static int rc_known(uint64_t a, uint64_t *v) {   // a counter at a: 1 = known (*
         if (e->kind == RCK_CONST) return 0;
         if (!rc_sub_done(e->sub)) { if (e->kind != RCK_TS) return 0; *v = 0; return 1; }
     }
-    if (!vka_addr(a, 8, NULL, NULL, NULL)) return 0;
-    memcpy(v, (const void *)(uintptr_t)a, 8); return 1;
+    return vka_cpu_read(a, v, 8);
 }
 // DM_VK_RC_LOG=<lines>: render-conditional diagnostics, `rc` lines from the replay thread: each counter reset and report (type, address, submission), each condition (mode, the
 // two counters as memory holds them at record time, the last report posted to each address, its submission and whether post_run has written it yet: "pending" = the value read
@@ -2121,7 +2120,7 @@ static struct { uint64_t addr, sub; uint32_t type; } g_rcr[16384];   // the last
 static struct { int on, skip; uint32_t nd, nc, nx; uint64_t k[3]; char clr[200]; size_t cl; } g_rcb;
 static int rcr_find(uint64_t a) { for (uint32_t i = (uint32_t)(a >> 4) & 16383, k = 0; k < 16384; k++, i = (i + 1) & 16383) if (g_rcr[i].addr == a || !g_rcr[i].addr) return (int)i; return -1; }
 static void rcl_side(char *b, size_t n, uint64_t a) {
-    uint64_t v = 0; int mem = vka_addr(a, 8, NULL, NULL, NULL) != 0; if (mem) memcpy(&v, (const void *)(uintptr_t)a, 8);
+    uint64_t v = 0; int mem = vka_cpu_read(a, &v, 8);
     const rc_ent *e = rcm_find(a); int pend = e && !rc_sub_done(e->sub);
     int i = rcr_find(a);
     if (i < 0 || !g_rcr[i].addr) { snprintf(b, n, "%#llx mem %llu%s, no report seen", (unsigned long long)a, (unsigned long long)v, mem ? "" : " (unmapped)"); return; }
@@ -2236,7 +2235,14 @@ static void mdx_copy(const uint64_t *inds, int n) {
         vk.vkCmdFillBuffer(g_cb, s.buf, d + 4, 8, 1);
         g_mdx[g_mdx_n].ind = inds[k]; g_mdx[g_mdx_n].buf = s.buf; g_mdx[g_mdx_n++].off = d; g_mdx_copies++;
         uint32_t w[2] = {0};
-        if (vka_cpu_read(inds[k], w, sizeof w) && w[1]) VRED_ONCE("indirect mesh draw record at %#llx has first workgroup %u (as the CPU sees it): not applied", (unsigned long long)inds[k], w[1]);
+        if (vka_cpu_read(inds[k], w, sizeof w)) {
+            if (w[1]) VRED_ONCE("indirect mesh draw record at %#llx has first workgroup %u (as the CPU sees it): not applied", (unsigned long long)inds[k], w[1]);
+            if (VKA_ENV("DM_VK_IND_PEEK", 0)) {
+                static _Atomic int ml;
+                if (atomic_fetch_add(&ml, 1) < 64)
+                    VLOG("mdx peek: frame %llu ind %#llx count=%u first=%u", (unsigned long long)g_frame, (unsigned long long)inds[k], w[0], w[1]);
+            }
+        }
     }
     vka_barrier(g_cb);   // before the indirect reads
     if (g_mdx_scans + g_mdx_splits == 1 || (g_mdx_scans + g_mdx_splits) % 20000 == 0)

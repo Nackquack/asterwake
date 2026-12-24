@@ -354,19 +354,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return (bank, offset);
         }
 
-        // A constant bank past the push constants' (24) is an NVN2 graphics stage's buffer bank: stage i (vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4) reads c[25 + i]
-        // (QueryAmpereStageBank), which holds what the game pushes into the graphics push block 1 + i with nvnCommandBufferPushGraphicsConstants: {address, size} entries, 16 bytes
-        // each, or 8-byte handles, as compute reads its own from push block 1. PRAGMATA pushes the mesh stage's six entries into block 2 and the pixel stage's five into block 5 before
-        // its visibility and material passes. The bank maps to that block of c[24] (dmsh_abi.h DMSH_PUSH_BLOCKS; an indexed read, LDC Ra / ULDC URa, is moved by the block's base
-        // with it). Taken for the uniform slots the game binds, the mesh shader read three unbound slots and the material pass the wrong tables: every object drawn through the
-        // visibility buffer came out black. Another stage's bank is refused.
+        // NVN2's push blocks are constant banks: block b of the stage group (nvnCommandBufferPushGraphicsConstants / PushComputeConstants, block b) is c[24 + b], for every stage
+        // of the group (c[25]..c[31] -> blocks 1..7 of c[24], dmsh_abi.h DMSH_PUSH_BLOCKS). Ported from seedds/nxnative for Resident Evil Requiem / Cyberpunk 2077.
         private static int AStageBlock(EmitterContext context, int bank)
         {
-            if (bank != context.TranslatorContext.GpuAccessor.QueryAmpereStageBank())
-            {
-                throw AFail(context, $"constant bank c[{bank}], which is not this stage's buffer bank");
-            }
-
             return bank - 24;
         }
 

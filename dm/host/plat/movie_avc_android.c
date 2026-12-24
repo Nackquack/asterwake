@@ -44,17 +44,23 @@ static void keep_ps(mavc *a, const uint8_t *nal, size_t n) {
 static size_t next_sc(const uint8_t *p, size_t n, size_t i) { for (; i + 3 <= n; i++) if (!p[i] && !p[i + 1] && p[i + 2] == 1) return i; return n; }
 static void each_nal(const uint8_t *p, size_t n, void (*fn)(void *, const uint8_t *, size_t), void *ctx) {
     size_t s = next_sc(p, n, 0);
-    if (s < n && s <= 1) {
+    int lead_zero = (s < n);
+    for (size_t z = 0; lead_zero && z < s; z++) if (p[z]) lead_zero = 0;
+    if (lead_zero) {
         while (s < n) {
             size_t b = s + 3, e = next_sc(p, n, b), end = e;
             while (end > b && !p[end - 1]) end--;
             if (end > b) fn(ctx, p + b, end - b);
             s = e;
         }
-    } else for (size_t i = 0; i + 4 <= n;) {
-        size_t len = (size_t)p[i] << 24 | (size_t)p[i + 1] << 16 | (size_t)p[i + 2] << 8 | p[i + 3]; i += 4;
-        if (!len || len > n - i) break;
-        fn(ctx, p + i, len); i += len;
+    } else {
+        int any = 0;
+        for (size_t i = 0; i + 4 <= n;) {
+            size_t len = (size_t)p[i] << 24 | (size_t)p[i + 1] << 16 | (size_t)p[i + 2] << 8 | p[i + 3]; i += 4;
+            if (!len || len > n - i) break;
+            fn(ctx, p + i, len); i += len; any = 1;
+        }
+        if (!any && n > 0 && !(p[0] & 0x80) && ((p[0] & 31) >= 1 && (p[0] & 31) <= 12)) fn(ctx, p, n);
     }
 }
 static void ps_only(void *ctx, const uint8_t *nal, size_t n) { int t = nal[0] & 31; if (t == 7 || t == 8) keep_ps(ctx, nal, n); }
@@ -155,7 +161,14 @@ static void au_add(void *ctx, const uint8_t *nal, size_t n) {   // the access un
 int mavc_decode(mavc *a, const uint8_t *p, int n, int64_t pts_us) {
     au_ctx c = {a, 0, 0}; each_nal(p, (size_t)n, au_add, &c);
     if (!c.len) return 0;
-    if ((a->dirty || !a->c) && !open_codec(a)) return -1;
+    if ((a->dirty || !a->c) && !open_codec(a)) {
+        static int dmp; if (dmp++ < 4) {
+            char hx[80]; int pos = 0;
+            for (int k = 0; k < n && k < 24; k++) pos += snprintf(hx + pos, sizeof hx - (size_t)pos, "%02x ", p[k]);
+            LOG("[codec] AVC fail pkt len=%d c.len=%zu nsps=%d npps=%d head=[%s]", n, c.len, a->nsps, a->npps, hx);
+        }
+        return -1;
+    }
     if (a->eos_sent) { AMediaCodec_flush(a->c); a->pending = a->eos_sent = a->eos_done = 0; }   // packets after the end of a stream without a seek: a new stream
     ssize_t i = input_slot(a);
     if (i < 0) { if (!a->red++) LOG("[RED] movie: %s takes no input (first case): a packet is dropped", a->name); return -1; }

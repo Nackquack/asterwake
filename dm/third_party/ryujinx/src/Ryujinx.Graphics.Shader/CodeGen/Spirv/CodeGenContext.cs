@@ -101,8 +101,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         // nxnative (after azmasm/switch2mac, MIT): a Switch 2 mesh program's per-vertex / per-primitive plane stores (MeshShaderInfo) go through this function (word, value)
         // straight into the mesh outputs; its body is written by SpirvGenerator.GenerateMeshEntry
         private Instruction _meshPlaneStore;
+        private Instruction _meshPlaneLoad;
         public Instruction MeshPlaneStore => _meshPlaneStore ??= Function(TypeVoid(), Spv.Specification.FunctionControlMask.MaskNone, TypeFunction(TypeVoid(), false, TypeU32(), TypeU32()));
         public bool HasMeshPlaneStore => _meshPlaneStore != null;
+        public Instruction MeshPlaneLoad => _meshPlaneLoad ??= Function(TypeU32(), Spv.Specification.FunctionControlMask.MaskNone, TypeFunction(TypeU32(), false, TypeU32()));
+        public bool HasMeshPlaneLoad => _meshPlaneLoad != null;
 
         // A storage buffer's storage class: Uniform with BufferBlock up to SPIR-V 1.3, StorageBuffer with Block in a task / mesh program's SPIR-V 1.4 (which has no BufferBlock)
         public Spv.Specification.StorageClass BufferStorageClass(bool isBuffer) =>

@@ -1216,6 +1216,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - an NVN2 pixel shader fails to translate a load from `c[29]`, or Vulkan validation rejects an `OpImageTexelPointer` on an `Rg32ui` image. → [NVN2 stage constants and wide image reductions](../reference/shaders.md#nvn2-stage-constants-and-wide-image-reductions)
 - discovery stops on an unsupported shader frequency such as 8. → [Ray modules in Unreal shader archives](../reference/shaders.md#ray-modules-in-unreal-shader-archives)
 - discovery makes little progress while reading many small pak entries in a compressed NUP. → [Repeated decompression during Unreal shader discovery](../reference/shaders.md#repeated-decompression-during-unreal-shader-discovery)
+- with `DM_VK_QUAD_BFLY=1` (the default on Turnip) a frame is sometimes slower than with it off, and sometimes faster: the 18-draw G-buffer pass gets about 25 % faster, while the big material pass can cost 1.8× more. Further in the game, the first story cutscene **hangs the GPU** (device lost) 4 of 4 times with the rewrite on and never with it off. → [Quad butterfly shuffles rewritten as quad swaps: a win in few-site shaders, a loss in many-site ones](../reference/shaders.md#quad-butterfly-shuffles-rewritten-as-quad-swaps-a-win-in-few-site-shaders-a-loss-in-many-site-ones)
 
 ## Game state
 

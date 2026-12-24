@@ -114,6 +114,26 @@ static void half_bcast(uint64_t key, int run, int lib_stage, uint32_t **w, size_
     static _Atomic int c; if (atomic_fetch_add(&c, 1) < 8) VLOGQ(shader, "shader %016llx: %d half-subgroup shuffles as broadcasts (DM_VK_HALF_BCAST)", (unsigned long long)key, n);
     free(*w); *w = o; *nb = on * 4;
 }
+static void quad_bfly(uint64_t key, int run, uint32_t **w, size_t *nb) {
+    int mode = VKA_ENV("DM_VK_QUAD_BFLY", V.driver_id == VK_DRIVER_ID_MESA_TURNIP);
+    if (!mode || run < 0 || run >= 8 || !(V.subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) || !(V.subgroup_stages & g_stage_bit[run])) return;
+    if (mode == 1 && run != DMSH_VK_STAGE_FS) return;
+    size_t on = 0; int n = 0; char e[256] = ""; uint32_t *o = vka_spv_quad_bfly(*w, *nb / 4, &on, &n, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int c; if (atomic_fetch_add(&c, 1) < 8) VRED("shader %016llx: quad butterfly shuffles not rewritten: %s", (unsigned long long)key, e); } return; }
+    // DM_VK_QUAD_MAX_SITES=<n>: leave a module alone when it has more than n rewritable calls. Many sites in one
+    // shader (RE Engine's G-buffer material shaders) measured slower on Turnip than their rotate loops, while
+    // few-site shaders got faster; 0 (default) rewrites every module.
+    int maxs = VKA_ENV("DM_VK_QUAD_MAX_SITES", 0);
+    if (maxs > 0 && n > maxs) { free(o); return; }
+    // DM_VK_QUAD_LOG=1 lifts the line budget: the first 16 lines name only the first shaders loaded, not the G-buffer ones that matter
+    int cap = VKA_ENV("DM_VK_QUAD_LOG", 0) ? 4096 : 16;
+    static _Atomic int c; if (atomic_fetch_add(&c, 1) < cap) {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < on; i++) { h ^= o[i]; h *= 1099511628211ull; }
+        VLOGQ(shader, "shader %016llx: %d quad SHFL.BFLY calls rewritten to OpGroupNonUniformQuadSwap (DM_VK_QUAD_BFLY), module %016llx", (unsigned long long)key, n, (unsigned long long)h);
+    }
+    free(*w); *w = o; *nb = on * 4;
+}
 // DM_VK_ONE_LANE_BASE (restart; default 1): 1 = a one-lane compute shader takes the base module, and single_lane leaves a module that addresses whole subgroups as built;
 // 0 = neither (the shuffle module is rewritten like any other)
 static _Atomic int g_one_lane_base = -1;
@@ -546,7 +566,7 @@ static void single_lane(uint64_t key, int stage, uint32_t **w, size_t *nb) {
 // (single_lane), else half-subgroup shuffles as broadcasts where run has exactly 64 lanes (half_bcast; DM_VK_HALF_BCAST picks by the library stage, lib_stage)
 static void sub_words(uint64_t key, int run, int lib_stage, uint32_t **w, size_t *nb) {
     if (runs_one_lane(key, run)) single_lane(key, run, w, nb);
-    else half_bcast(key, run, lib_stage, w, nb);
+    else { half_bcast(key, run, lib_stage, w, nb); quad_bfly(key, run, w, nb); }
 }
 // A geometry shader that may emit nothing for a primitive emits a degenerate one instead (vka_spv_gs_fill: Qualcomm's driver stops the GPU when the binning and rendering
 // passes of Adreno's tiled rendering disagree on what such a shader emitted). DM_VK_GS_FILL: 1 on Qualcomm's driver, 0 elsewhere (Turnip untested); 0 / 1 to choose. Logged
@@ -578,9 +598,43 @@ static void held(const vka_shader *s, const char *what) {
 }
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane) or half-subgroup shuffles as broadcasts
 // (half_bcast; sub_words), a geometry shader's empty runs filled (gs_fill)
+// Mark non-entry helper functions that use OpConvertUToPtr (raw global memory pool-table helpers) DontInline so Qualcomm's
+// Adreno compiler does not inline 300+ copies of the 160-instruction lookup loop into main and fail with VK_ERROR_UNKNOWN (-13).
+static void rawload_dontinline(uint32_t *w, size_t nb) {
+    size_t nw = nb / 4;
+    if (!w || nw < 5 || w[0] != 0x07230203u) return;
+    uint32_t ep[8]; int nep = 0;
+    size_t fn_pos = 0; int fn_is_ep = 0, fn_has_raw = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (!len || i + len > nw) break;
+        if (op == 15u && len >= 4 && nep < 8) ep[nep++] = w[i + 2];          // OpEntryPoint
+        else if (op == 54u && len >= 5) {                                     // OpFunction
+            fn_pos = i; fn_is_ep = 0; fn_has_raw = 0;
+            for (int k = 0; k < nep; k++) if (ep[k] == w[i + 2]) { fn_is_ep = 1; break; }
+        } else if (op == 120u && fn_pos && !fn_is_ep) fn_has_raw = 1;         // OpConvertUToPtr
+        else if (op == 56u) {                                                 // OpFunctionEnd
+            if (fn_pos && !fn_is_ep && fn_has_raw) w[fn_pos + 3] |= 2u;       // FunctionControlDontInline
+            fn_pos = 0;
+        }
+        i += len;
+    }
+}
+static void rawoff_flat(uint64_t key, uint32_t **w, size_t *nb) {
+    int mode = VKA_ENV("DM_VK_RAWOFF_FLAT", 0);
+    if (!mode || !V.bda) return;
+    size_t on = 0; int n = 0; char e[256] = ""; uint32_t *o = vka_spv_rawoff_flat(*w, *nb / 4, mode, &on, &n, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int c; if (atomic_fetch_add(&c, 1) < 8) VRED("shader %016llx: rawoff_flat failed: %s", (unsigned long long)key, e); } return; }
+    static _Atomic int c; if (atomic_fetch_add(&c, 1) < 16) VLOGQ(shader, "shader %016llx: %d LoadRawOff helper(s) flattened branchless (DM_VK_RAWOFF_FLAT=%d)", (unsigned long long)key, n, mode);
+    free(*w); *w = o; *nb = on * 4;
+}
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (e->flags & DMSH_VK_F_SUBGROUP) sub_words(key, e->stage, e->stage, w, nb);
+    rawoff_flat(key, w, nb);
     vka_shader_gs_fill(key, e->stage, w, nb);
+    // Qualcomm's compiler is the one that blows up inlining these (see above), but removing the marking on Turnip
+    // measured the big material pass ~18 % slower (3 runs each, fixed save and frame anchor), so it stays for all.
+    rawload_dontinline(*w, *nb);
 }
 // Profile fs_nan_zero: pixel shaders whose float colour outputs are written as 0 where they are NaN or infinite (vka_spv_fout_finite), on every driver. For a shader that
 // divides by a sum that can be 0 and blends the result with alpha 0: Ocarina of Time's ground mist, whose NaN colour Adreno keeps and the later passes spread into a white
@@ -607,6 +661,43 @@ static void fs_nan_zero(uint64_t key, uint32_t **w, size_t *nb) {
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: NaN / infinite colour outputs written as 0 at %d stores (profile fs_nan_zero / DM_VK_FS_NAN_ZERO)", (unsigned long long)key, sites);
     free(*w); *w = o; *nb = on * 4;
 }
+static void cs_nan_zero(uint64_t key, uint32_t **w, size_t *nb) {
+    size_t on = 0; int sites = 0; char e[256] = ""; uint32_t *o = vka_spv_img_finite(*w, *nb / 4, &on, &sites, e, sizeof e);
+    if (!o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("compute shader %016llx: its NaN / infinite image writes are not written as 0 (DM_VK_FS_NAN_ZERO): %s", (unsigned long long)key, e[0] ? e : "no float OpImageWrite"); return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("compute shader %016llx: NaN / infinite image writes written as 0 at %d sites (DM_VK_FS_NAN_ZERO)", (unsigned long long)key, sites);
+    free(*w); *w = o; *nb = on * 4;
+}
+static pthread_mutex_t g_pers_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_pers_keys[256];
+static _Atomic int g_pers_n;
+static void pers_add(uint64_t key) {
+    int n = atomic_load_explicit(&g_pers_n, memory_order_acquire);
+    for (int i = 0; i < n; i++) if (g_pers_keys[i] == key) return;
+    pthread_mutex_lock(&g_pers_mu);
+    n = atomic_load_explicit(&g_pers_n, memory_order_relaxed);
+    for (int i = 0; i < n; i++) if (g_pers_keys[i] == key) { pthread_mutex_unlock(&g_pers_mu); return; }
+    if (n < 256) {
+        g_pers_keys[n] = key;
+        atomic_store_explicit(&g_pers_n, n + 1, memory_order_release);
+        VLOG("compute shader %016llx: persistent-thread atomic loop detected (eligible for DM_VK_CS_CAP_GROUPS)", (unsigned long long)key);
+    }
+    pthread_mutex_unlock(&g_pers_mu);
+}
+int vka_shader_is_persistent(uint64_t key) {
+    int n = atomic_load_explicit(&g_pers_n, memory_order_acquire);
+    for (int i = 0; i < n; i++) if (g_pers_keys[i] == key) return 1;
+    return 0;
+}
+static void cs_atomic_coherent(uint64_t key, uint32_t **w, size_t *nb) {
+    static int on_env = -1;
+    if (on_env < 0) { const char *q = getenv("DM_VK_CS_COHERENT"); on_env = (q && *q) ? strcmp(q, "0") != 0 : (V.driver_id == VK_DRIVER_ID_MESA_TURNIP); }
+    size_t on = 0; int vars = 0, persistent = 0; char e[256] = "";
+    uint32_t *o = vka_spv_atomic_coherent(*w, *nb / 4, &on, &vars, &persistent, on_env, e, sizeof e);
+    if (persistent) pers_add(key);
+    if (!o) return;
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("compute shader %016llx: marked %d atomic SSBO%s Coherent%s (DM_VK_CS_COHERENT)", (unsigned long long)key, vars, vars == 1 ? "" : "s", persistent ? " [persistent]" : "");
+    free(*w); *w = o; *nb = on * 4;
+}
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too. A pixel shader the
 // profile names in fs_nan_zero has its colour outputs made finite here for the same reason (fs_nan_zero)
@@ -623,6 +714,8 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         }
     }
     if (w && e && e->stage == DMSH_VK_STAGE_FS && fs_nan_zero_key(e->key)) fs_nan_zero(e->key, &w, nb);
+    if (w && e && e->stage == DMSH_VK_STAGE_CS && fs_nan_zero_key(e->key)) cs_nan_zero(e->key, &w, nb);
+    if (w && e && e->stage == DMSH_VK_STAGE_CS) cs_atomic_coherent(e->key, &w, nb);
     if (w && V.memu && e && e->stage == DMSH_VK_STAGE_FS && (e->flags & DMSH_VK_F_MESH_PRIM)) {
         size_t on = 0; char e2[160]; uint32_t *o = vka_memu_fs_flat(w, *nb / 4, &on, e2, sizeof e2);
         if (o) { free(w); w = o; *nb = on * 4; }
@@ -1652,7 +1745,15 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
         if (st < 0) { out->bad |= VKA_BAD_MISSING; continue; }   // (vka_shlib_open refuses a stage past DMSH_VK_STAGE_MS)
         if (out->sh[st]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("program serial %llu has two %s shaders (%016llx, %016llx): the second is used", (unsigned long long)p->serial, stage_name(en->stage), (unsigned long long)out->sh[st]->key, (unsigned long long)key); }
         out->sh[st] = L == LY ? layer_make(LY, key) : vka_shader_make(L, key);
-        if (!out->sh[st]) out->bad |= 1u << st;
+        if (!out->sh[st]) {
+            out->bad |= 1u << st;
+            // DM_VK_SKIP_KEYS: the refusal of a shader that had been resolved before is not logged again by make_new,
+            // so the skipped draws' keys are named here once each (its entry's own refusal reason when it has one)
+            const dmsh_vk_entry *ee = L ? vka_shlib_find(L, key) : NULL; const char *rw = ee ? refusal(L, ee) : "not in the library";
+            static uint64_t seen[64]; static int ns;
+            int kk = 0; while (kk < ns && seen[kk] != key) kk++;
+            if (kk == ns && ns < 64) { seen[ns++] = key; VRED("program stage %u shader %016llx (%s): %s; its draws are skipped", i, (unsigned long long)key, stage_name(en->stage), rw ? rw : "making it failed"); }
+        }
     }
     // Once for the program, when it lacks a shader or takes one from the layer: the stages the layer lacks and its pairs (a vertex shader of the layer is padded for the
     // pixel shaders it is paired with, so a new pairing of shaders asked for before is recorded too)

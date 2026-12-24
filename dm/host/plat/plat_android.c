@@ -97,6 +97,28 @@ size_t plat_page_size(void) { return (size_t)getpagesize(); }
 // Every start is a multiple of GUEST_ALIGN, so the heap and alias regions begin where placed Vulkan memory can be mapped (dm/gfx/vk_android: minPlacedMemoryMapAlignment)
 #define GUEST_VA_END (1ull << 39)
 #define GUEST_ALIGN 0x200000ull
+// DM_ALIAS_FILEBACK=1: the guest block is one sparse unlinked file in TMPDIR (the app's cache on f2fs) mapped shared, so committed alias/heap pages are reclaimable file pages (written back to flash and dropped under pressure) instead of anonymous pages (zram). Untouched stretches are unwritten holes reading zero. plat_guest_punch punches a released range back to holes (MADV_REMOVE) instead of replacing it with fresh anonymous pages. Any failure leaves the anonymous reserve below untouched
+static int g_gf_fd = -1; static uintptr_t g_gf_lo; static size_t g_gf_n;
+#ifndef MADV_REMOVE
+#define MADV_REMOVE 9
+#endif
+static int guest_file_open(size_t size) {
+    const char *dir = getenv("TMPDIR"); if (!dir || !*dir) return -1;
+    int fd = open(dir, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) { char path[512]; snprintf(path, sizeof path, "%s/dm_guest_XXXXXX", dir); fd = mkostemp(path, O_CLOEXEC); if (fd >= 0) unlink(path); }
+    if (fd < 0 || ftruncate(fd, (off_t)size)) { if (fd >= 0) close(fd); return -1; }
+    return fd;
+}
+static void *reserve_file_at(uint64_t at, size_t size, int fd) {
+    void *p = mmap((void *)(uintptr_t)at, size, PROT_NONE, MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
+    if (p == MAP_FAILED) return NULL;
+    if ((uint64_t)(uintptr_t)p != at) { munmap(p, size); return NULL; }
+    return p;
+}
+int plat_guest_punch(uintptr_t lo, size_t n) {   // 1 = the range is file holes now (reads zero): hle_svc.c guest_replace_pages leaves it inaccessible like its anonymous replacement
+    if (g_gf_fd < 0 || lo < g_gf_lo || lo + n < lo || lo + n > g_gf_lo + g_gf_n) return 0;
+    return madvise((void *)lo, n, MADV_REMOVE) == 0;   // fails on an anonymous piece of the range: the caller falls back to anonymous replacement
+}
 static void *reserve_at(uint64_t at, size_t size) {
     void *p = mmap((void *)(uintptr_t)at, size, PROT_NONE, PLAT_GUEST_MAP | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) return NULL;
@@ -108,6 +130,16 @@ void *plat_mem_reserve(size_t size) {
     uint64_t want = e && *e ? strtoull(e, NULL, 16) : 0x4000000000ull, step = 0x1000000000ull;   // then the next 64 GiB boundaries up, then the ones below
     void *p = NULL; uint64_t at = 0;
     if (want & (GUEST_ALIGN - 1)) die("DM_GUEST_BASE %s is not 2 MiB-aligned", e);
+    { const char *fbe = getenv("DM_ALIAS_FILEBACK");
+      if (fbe && atoi(fbe) > 0) {
+          int fd = guest_file_open(size);
+          if (fd >= 0) {
+              for (uint64_t a = want; !p && a + size <= GUEST_VA_END; a += step) if ((p = reserve_file_at(a, size, fd))) at = a;
+              for (uint64_t a = want & ~(step - 1); !p && a >= 2 * step; a -= step) if ((p = reserve_file_at(a - step, size, fd))) at = a - step;
+              if (p) { g_gf_fd = fd; g_gf_lo = (uintptr_t)p; g_gf_n = size; LOG("[mem] guest block file-backed (DM_ALIAS_FILEBACK): %p+%#zx on an unlinked sparse file in %s", p, size, getenv("TMPDIR")); }
+              else close(fd);
+          } else LOG("[mem] DM_ALIAS_FILEBACK: no sparse file in TMPDIR (%s): the guest block stays anonymous", getenv("TMPDIR") ? getenv("TMPDIR") : "unset");
+      } }
     for (uint64_t a = want; !p && a + size <= GUEST_VA_END; a += step) if ((p = reserve_at(a, size))) at = a;
     for (uint64_t a = want & ~(step - 1); !p && a >= 2 * step; a -= step) if ((p = reserve_at(a - step, size))) at = a - step;
     if (!p) {

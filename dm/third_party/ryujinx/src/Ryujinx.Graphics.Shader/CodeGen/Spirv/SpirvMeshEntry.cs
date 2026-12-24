@@ -67,7 +67,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             context.AddCapability(Capability.MeshShadingEXT);
             context.AddExtension("SPV_EXT_mesh_shader");
 
-            SpvInstruction tVoid = context.TypeVoid(), tU32 = context.TypeU32(), tF32 = context.TypeFP32(), tBool = context.TypeBool();
+            SpvInstruction tVoid = context.TypeVoid(), tU32 = context.TypeU32(), tS32 = context.TypeS32(), tF32 = context.TypeFP32(), tBool = context.TypeBool();
             SpvInstruction tVec4 = context.TypeVector(tF32, 4), tUVec3 = context.TypeVector(tU32, 3);
             SpvInstruction U(uint v) => context.Constant(tU32, v);
             uint threads = (uint)Math.Max(1, context.Definitions.ComputeLocalSizeX * context.Definitions.ComputeLocalSizeY * context.Definitions.ComputeLocalSizeZ);
@@ -82,10 +82,12 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             SpvInstruction pPayload = context.TypePointer(StorageClass.TaskPayloadWorkgroupEXT, tU32);
             SpvInstruction pWg = context.TypePointer(StorageClass.Workgroup, tU32);
             SpvInstruction pOutF32 = context.TypePointer(StorageClass.Output, tF32), pOutVec4 = context.TypePointer(StorageClass.Output, tVec4);
+            SpvInstruction pOutS32 = context.TypePointer(StorageClass.Output, tS32);
 
-            SpvInstruction posVar = null, idxVar = null, cullVar = null;
+            SpvInstruction posVar = null, idxVar = null, cullVar = null, primIdVar = null;
             bool points = mesh.Points;
             bool pointSize = mesh.IsMesh && mesh.Planes.Contains(MeshShaderInfo.PointSizePlane);
+            bool hasPrimId = mesh.IsMesh && mesh.PrimitivePlanes.Contains(MeshShaderInfo.NoOutput);
             Dictionary<int, SpvInstruction> generics = new(), primGenerics = new();
 
             if (mesh.IsMesh)
@@ -142,6 +144,16 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     context.AddGlobalVariable(cullVar);
                     io.Add(cullVar);
                 }
+
+                if (hasPrimId)
+                {
+                    primIdVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(tS32, U((uint)mesh.MaxPrimitives))), StorageClass.Output);
+                    context.Decorate(primIdVar, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.PrimitiveId);
+                    context.Decorate(primIdVar, Decoration.PerPrimitiveEXT);
+                    context.Name(primIdVar, "mesh_prim_id");
+                    context.AddGlobalVariable(primIdVar);
+                    io.Add(primIdVar);
+                }
             }
 
             SpvInstruction glDepth = null;
@@ -158,7 +170,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             int vertexSlots = mesh.Planes.Length, primSlots = mesh.PrimitivePlanes.Length;
             int copyBytes = 4 * (mesh.MaxVertices * vertexSlots + mesh.MaxPrimitives * primSlots);
             int payloadBytes = mesh.PayloadMemoryId >= 0 ? 4 * mesh.PayloadWords : 0;
-            bool copied = mesh.IsMesh && context.HasMeshPlaneStore && SharedBytes(context) + copyBytes + payloadBytes <= MeshSharedBudget;
+            bool copied = mesh.IsMesh && (context.HasMeshPlaneStore || context.HasMeshPlaneLoad) && SharedBytes(context) + copyBytes + payloadBytes <= MeshSharedBudget;
             SpvInstruction vertexCopy = null, primCopy = null;
             if (copied && vertexSlots != 0)
             {
@@ -287,13 +299,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     });
                 }
 
-                if (!copied && primGenerics.Count != 0)
+                if (!copied && (primGenerics.Count != 0 || primIdVar != null))
                 {
                     ForEach(lid, mesh.MaxPrimitives, t =>
                     {
                         foreach (SpvInstruction g in primGenerics.Values)
                         {
                             context.Store(context.AccessChain(pOutVec4, g, t), init);
+                        }
+
+                        if (primIdVar != null)
+                        {
+                            context.Store(context.AccessChain(pOutS32, primIdVar, t), context.Constant(tS32, 0));
                         }
                     });
                 }
@@ -400,14 +417,21 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         }
                     });
 
-                    if (primGenerics.Count != 0)
+                    if (primGenerics.Count != 0 || primIdVar != null)
                     {
+                        int primIdSlot = Array.IndexOf(mesh.PrimitivePlanes, MeshShaderInfo.NoOutput);
                         ForEach(lid, mesh.MaxPrimitives, t =>
                         {
                             SpvInstruction b = context.IMul(tU32, t, U((uint)primSlots));
                             foreach ((int g, SpvInstruction output) in primGenerics)
                             {
                                 context.Store(context.AccessChain(pOutVec4, output, t), Vec4(primCopy, mesh.PrimitivePlanes, b, 4 + 4 * g));
+                            }
+
+                            if (primIdVar != null)
+                            {
+                                SpvInstruction raw = context.Load(tU32, context.AccessChain(pWg, primCopy, primIdSlot == 0 ? b : context.IAdd(tU32, b, U((uint)primIdSlot))));
+                                context.Store(context.AccessChain(pOutS32, primIdVar, t), context.Bitcast(tS32, raw));
                             }
                         });
                     }
@@ -491,7 +515,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         Guarded(context.LogicalNot(tBool, isVertex), () => Scatter(context.ISub(tU32, word, U((uint)mesh.PrimitiveBaseWord)), mesh.PrimitiveChunkWords, mesh.MaxPrimitives,
                             mesh.PrimitivePlanes, (t, plane) =>
                             {
-                                if (plane != MeshShaderInfo.NoOutput)
+                                if (plane == MeshShaderInfo.NoOutput && primIdVar != null)
+                                {
+                                    context.Store(context.AccessChain(pOutS32, primIdVar, t), context.Bitcast(tS32, value));
+                                }
+                                else if (plane != MeshShaderInfo.NoOutput)
                                 {
                                     context.Store(context.AccessChain(pOutF32, primGenerics[(plane - 4) >> 2], t, U((uint)(plane & 3))), f);
                                 }
@@ -500,6 +528,50 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 }
 
                 context.Return();
+                context.FunctionEnd();
+            }
+
+            if (mesh.IsMesh && context.HasMeshPlaneLoad)
+            {
+                if (!copied)
+                {
+                    throw new NotSupportedException("mesh program reads back its output planes without room for a workgroup plane copy");
+                }
+
+                SpvInstruction loadFn = context.MeshPlaneLoad;
+                context.Name(loadFn, "mesh_plane_load");
+                context.AddFunction(loadFn);
+                SpvInstruction word = context.FunctionParameter(tU32);
+                context.AddLabel(context.Label());
+                SpvInstruction resVar = context.Variable(context.TypePointer(StorageClass.Function, tU32), StorageClass.Function);
+                context.AddLocalVariable(resVar);
+                context.Store(resVar, U(0));
+
+                void FromCopy(SpvInstruction w, int chunkWords, int count, int slots, SpvInstruction copy)
+                {
+                    if (chunkWords == 0)
+                    {
+                        return;
+                    }
+
+                    SpvInstruction rem = context.UMod(tU32, w, U((uint)chunkWords));
+                    SpvInstruction index = context.IAdd(tU32, context.IMul(tU32, context.UDiv(tU32, w, U((uint)chunkWords)), U(32)), context.BitwiseAnd(tU32, rem, U(31)));
+                    Guarded(context.ULessThan(tBool, index, U((uint)count)), () =>
+                        context.Store(resVar, context.Load(tU32, context.AccessChain(pWg, copy, context.IAdd(tU32, context.IMul(tU32, index, U((uint)slots)), context.ShiftRightLogical(tU32, rem, U(5)))))));
+                }
+
+                SpvInstruction isVertex = context.ULessThan(tBool, word, U((uint)mesh.PrimitiveBaseWord));
+                if (vertexCopy != null)
+                {
+                    Guarded(isVertex, () => FromCopy(word, mesh.VertexChunkWords, mesh.MaxVertices, vertexSlots, vertexCopy));
+                }
+
+                if (primCopy != null)
+                {
+                    Guarded(context.LogicalNot(tBool, isVertex), () => FromCopy(context.ISub(tU32, word, U((uint)mesh.PrimitiveBaseWord)), mesh.PrimitiveChunkWords, mesh.MaxPrimitives, primSlots, primCopy));
+                }
+
+                context.ReturnValue(context.Load(tU32, resVar));
                 context.FunctionEnd();
             }
 

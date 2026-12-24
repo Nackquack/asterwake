@@ -83,7 +83,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             int offset = x.Bits(40, 64);
 
             AStageWindow window = load
-                ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 => AStageWindow.TaskMemoryRead, 0xb800 => AStageWindow.TaskMemoryReadBack, _ => AStageWindow.None }
+                ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 => AStageWindow.TaskMemoryRead, 0xb800 => AStageWindow.TaskMemoryReadBack, 0xf800 => AStageWindow.VertexPlanes, _ => AStageWindow.None }
                 : mode switch { 0xb800 => AStageWindow.TaskMemoryWrite, 0xf800 => AStageWindow.VertexPlanes, 0x8000 => AStageWindow.PrimitiveIndices, 0x8800 => AStageWindow.PrimitiveHeader, _ => AStageWindow.None };
 
             if (window == AStageWindow.None)
@@ -155,6 +155,21 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     }
 
                     return;
+
+                case AStageWindow.VertexPlanes:
+                    if (load)
+                    {
+                        // Mode 0xf800 on a load: reads back a word from the per-vertex/per-primitive planes this mesh workgroup wrote (Requiem's a49d4efddc2ac108 / b08c2a342afbf2ff load a plane word back with Ampere 923 mode 0xf800): the same unmasked plane addressing the 0x927 store below uses
+                        if (x.Rd != RegisterConsts.RegisterZeroIndex)
+                        {
+                            Operand loaded = context.Load(StorageKind.SharedMemory, mesh.PlaneMemoryId, context.ShiftRightU32(address, Const(2)));
+                            ASet(context, x, loaded);
+                        }
+
+                        return;
+                    }
+
+                    break;
             }
 
             Operand value = x.Rb == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr);

@@ -16,6 +16,12 @@ int vka_spv_subgroup_rows(const uint32_t *w, size_t nw);
 // the subgroup has exactly 64 lanes (vka_spv_bcast.c). A malloc'd copy (*out_nw words, *sites the shuffles rewritten); NULL with err empty when the module has none, NULL
 // with the reason in err when it cannot be read
 uint32_t *vka_spv_half_bcast(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// Replace calls to Ryujinx's 4-param SHFL.BFLY helper with constant mask 1/2/3 and quad-safe clamp/segmask (e.g. 0x1c03, 0x1c1f, 0x001f)
+// with OpStore(*ok, -1) + OpGroupNonUniformQuadSwap{Horizontal,Vertical,Diagonal} (vka_spv_bcast.c). Eliminates Turnip ir3 rotate loops on quad derivatives.
+uint32_t *vka_spv_quad_bfly(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// Flatten Ryujinx 8-param LoadRawOff helper (h0_lo, h0_hi, split, h1_lo, h1_hi, split_lo, r1, offset) into a single branchless basic block
+// reading gmem_map[0].words[6..7] (vka_mem_sink) when out-of-bounds: mode 1 = exact 2-entry branchless, mode 2 = single-entry (h0) branchless.
+uint32_t *vka_spv_rawoff_flat(const uint32_t *w, size_t nw, int mode, size_t *out_nw, int *fns, char *err, size_t errn);
 // A geometry shader's memory writes, counted (the return; -1 with err on failure) and, with out and a count above 0, the module with each of them made only by the run of
 // the shader that first claims its primitive in the storage buffer at set 0 binding (zeroed for each draw, a word per primitive), malloc'd (*out_nw words): vka_spvpatch.c
 int vka_spv_gs_claim(const uint32_t *w, size_t nw, uint32_t binding, uint32_t **out, size_t *out_nw, char *err, size_t errn);
@@ -40,6 +46,12 @@ uint32_t *vka_spv_gs_fill(const uint32_t *w, size_t nw, size_t *out_nw, char *er
 // A pixel shader's float colour outputs written as 0 where the value is NaN or infinite (the profile's fs_nan_zero; vka_spvpatch.c). A malloc'd copy (*out_nw words, *sites
 // the stores rewritten); NULL with err empty: no such store; NULL with the reason in err: an output used in a way this does not rewrite
 uint32_t *vka_spv_fout_finite(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// A compute shader's float OpImageWrite texels written as 0 where NaN or infinite (vka_spvpatch.c). A malloc'd copy (*out_nw words, *sites rewritten); NULL if none
+uint32_t *vka_spv_img_finite(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// Adds OpDecorate <var> Coherent on Uniform/StorageBuffer variables accessed by OpAtomic* in a compute shader (vka_spvpatch.c).
+// Also sets *persistent=1 if the shader has an atomic spin/queue loop (OpLoopMerge + OpAtomicExchange/CompareExchange/UMin on SSBO) without reading WorkgroupId/GlobalInvocationId/NumWorkgroups.
+// Returns NULL if !do_patch or already coherent or no atomics.
+uint32_t *vka_spv_atomic_coherent(const uint32_t *w, size_t nw, size_t *out_nw, int *vars, int *persistent, int do_patch, char *err, size_t errn);
 // A pixel shader's colour outputs: the components each location's stores can write (bit c of comp[loc]), for the colour write mask: 0, or -1 when the module is not read
 int vka_spv_fout_comps(const uint32_t *w, size_t nw, uint8_t comp[8]);
 // Texture-use feedback for the texture pool (vka_spvpatch.c vka_spv_pool_fb): before each read of the pool (a one-index access chain into the sampled-image array at set

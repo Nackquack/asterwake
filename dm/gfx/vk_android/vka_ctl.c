@@ -146,6 +146,13 @@ enum { NREC = 128 };
 typedef struct { uint64_t frame, t, draws, skipped, disp, rp, bar, ops, subs, rec_ns; } frec;   // counters at the start of frame
 static frec g_rec[NREC];
 static _Atomic long g_capture; static uint64_t g_cap_from, g_cap_to; static _Atomic int g_stats;
+// DM_CTL "keys <n>": until this frame, every draw and dispatch logs its pass and shader keys (the first divergent pass hunt)
+static _Atomic uint64_t g_keys_to;
+// DM_CTL "bufdump <n>": the next n x 32 draws / dispatches log the guest bytes of their buffer bindings (the window chain probe)
+static _Atomic int g_bd_arm;
+int vka_bd_on(void) { return atomic_load_explicit(&g_bd_arm, memory_order_relaxed) > 0; }
+void vka_bd_took(void) { atomic_fetch_sub_explicit(&g_bd_arm, 1, memory_order_relaxed); }
+int vka_keys_on(void) { return vka_frame() < atomic_load_explicit(&g_keys_to, memory_order_relaxed); }
 static void snap(frec *r, uint64_t f) {
     r->frame = f; r->t = now_ns(); uint64_t pipes; vka_draw_stats(&r->draws, &r->skipped, &r->disp, &pipes);
     r->rp = vka_n_rp; r->bar = vka_n_bar; vka_exec_counts(&r->ops, &r->subs, &r->rec_ns);
@@ -181,6 +188,7 @@ static void stats_line(uint64_t f) {
 }
 void vka_ctl_frame(uint64_t f) {   // mtl_set_frame: frame f begins
     snap(&g_rec[f % NREC], f);
+    vka_pd_frame(f);   // passdump: hash the attachments of two frames ago
     long c = atomic_load_explicit(&g_capture, memory_order_relaxed);
     if (c > 0) { if (!g_cap_from) { g_cap_from = f; g_cap_to = f + (uint64_t)c; VLOG("ctl: capture of frames %llu-%llu begins", (unsigned long long)f, (unsigned long long)(g_cap_to - 1)); } atomic_store(&g_capture, 0); }
     if (g_cap_from && f >= 9 && f - 9 >= g_cap_from) {   // GPU time is in 8 frames late
@@ -190,6 +198,62 @@ void vka_ctl_frame(uint64_t f) {   // mtl_set_frame: frame f begins
     if (atomic_exchange_explicit(&g_stats, 0, memory_order_relaxed)) stats_line(f);
 }
 
+// ---------- Pass attachment readback (DM_CTL "passdump <n>") ----------
+// Each colour attachment of every pass is copied into a host-visible buffer when the pass ends; two frames later (the present has waited for that frame's GPU work) the
+// bytes are hashed and logged, so the first pass where two runs of the same scene differ can be found. The replay keeps every image in VK_IMAGE_LAYOUT_GENERAL, so the
+// copies need no layout changes. The hash samples at most 1 MiB of each attachment (all of a small one): enough to tell passes apart.
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *map; VkDeviceSize size; uint64_t pass, frame; uint32_t w, h, nl; int used; } pd_slot;
+static pd_slot g_pd[16]; static _Atomic int g_pd_arm;   // passes still to record (a request latches on the next pass, whatever frame it is)
+static int pd_buf(pd_slot *s, VkDeviceSize n) {
+    if (s->size >= n) return 1;
+    if (s->buf) { vk.vkDestroyBuffer(V.dev, s->buf, NULL); vk.vkFreeMemory(V.dev, s->mem, NULL); s->buf = VK_NULL_HANDLE; s->mem = VK_NULL_HANDLE; s->size = 0; s->map = NULL; }
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    if (vk.vkCreateBuffer(V.dev, &bi, NULL, &s->buf)) return 0;
+    VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, s->buf, &mr);
+    uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+    if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &s->mem) || vk.vkBindBufferMemory(V.dev, s->buf, s->mem, 0) || vk.vkMapMemory(V.dev, s->mem, 0, VK_WHOLE_SIZE, 0, &s->map)) {
+        if (s->mem) vk.vkFreeMemory(V.dev, s->mem, NULL);
+        vk.vkDestroyBuffer(V.dev, s->buf, NULL); s->buf = VK_NULL_HANDLE; s->mem = VK_NULL_HANDLE; return 0;
+    }
+    s->size = n; return 1;
+}
+void vka_pd_next(long n) { atomic_store(&g_pd_arm, (int)(n > 0 ? n : 1) * 64); VLOG("ctl: passdump armed: the next %d passes (about %ld frames) are recorded and hashed two frames later", (int)(n > 0 ? n : 1) * 64, n > 0 ? n : 1); }
+void vka_pd_record(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, uint64_t pass) {
+    if (!atomic_load_explicit(&g_pd_arm, memory_order_relaxed)) return;
+    uint64_t f = vka_frame(); if (!im->inited || im->samples != 1) return;
+    atomic_fetch_sub_explicit(&g_pd_arm, 1, memory_order_relaxed);
+    int k = -1; for (int i = 0; i < 16; i++) if (!g_pd[i].used) { k = i; break; }
+    if (k < 0) { VLOG("ctl: passdump: no free slot"); return; }
+    pd_slot *s = &g_pd[k];
+    VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, im->img, &mr);
+    if (!pd_buf(s, mr.size)) { VLOG("ctl: passdump: no host-visible buffer of %llu bytes", (unsigned long long)mr.size); return; }
+    VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl ? nl : 1}, {0, 0, 0}, {im->w, im->h, 1}};
+    vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s->buf, 1, &r);
+    s->used = 1; s->frame = f; s->pass = pass; s->w = im->w; s->h = im->h; s->nl = nl;
+    VLOG("ctl: passdump recorded pass %llu frame %llu att#%d %ux%u layers %u fmt %d", (unsigned long long)pass, (unsigned long long)f, k, im->w, im->h, nl, (int)im->f.vk);
+}
+void vka_pd_frame(uint64_t f) {
+    for (int i = 0; i < 16; i++) {
+        pd_slot *s = &g_pd[i]; if (!s->used || s->frame + 2 > f) continue;
+        size_t n = s->size, step = n > (1u << 20) ? n >> 20 : 8; const uint8_t *p = s->map;
+        uint64_t h = 1469598103934665603ull, nz = 0, nw = 0;
+        // Per-channel extremes over the sampled words read as 4 x 8-bit channels (the formats in use are 8- or 16-bit RGBA): a solid opaque black image is all
+        // zero R/G/B (alpha 255) while every word is nonzero, so the nonzero count alone cannot tell content from a clear.
+        uint32_t mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0}; uint32_t first[4] = {0};
+        for (size_t o = 0; o + 8 <= n; o += step) {
+            uint64_t w; memcpy(&w, p + o, 8); if (w) nz++; h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+            if (nw < 4) first[nw] = (uint32_t)w;
+            for (int c = 0; c < 4; c++) { uint32_t v = (uint32_t)(w >> (8 * c)) & 255; if (v < mn[c]) mn[c] = v; if (v > mx[c]) mx[c] = v; }
+            nw++;
+        }
+        VLOG("ctl: passdump pass %llu frame %llu att#%d %ux%u layers %u hash %016llx nonzero %llu words %llu min %u/%u/%u/%u max %u/%u/%u/%u first %08x %08x %08x %08x",
+             (unsigned long long)s->pass, (unsigned long long)s->frame, i, s->w, s->h, s->nl, (unsigned long long)h, (unsigned long long)nz, (unsigned long long)nw,
+             mn[0], mn[1], mn[2], mn[3], mx[0], mx[1], mx[2], mx[3], first[0], first[1], first[2], first[3]);
+        s->used = 0;
+    }
+}
 // ---------- Screenshot ----------
 // The present thread copies the window texture's crop into a host-visible buffer in the present's command buffer (vka_ctl_shot_record), waits for that submission and hands the
 // texels to a thread that writes the PNG (zlib, the NDK's)
@@ -381,6 +445,16 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
         if (g_cap_from) { VLOG("ctl: capture: one is running (frames %llu-%llu)", (unsigned long long)g_cap_from, (unsigned long long)(g_cap_to - 1)); return 1; }
         atomic_store(&g_capture, n); VLOG("ctl: capture of the next %ld frames queued", n); return 1;
     }
+    if (!strncmp(line, "bufdump", 7) && (!line[7] || line[7] == ' ')) {
+        long n = line[7] ? atol(line + 8) : 1; if (n <= 0) n = 1; if (n > 60) n = 60;
+        atomic_store(&g_bd_arm, (int)n * 32);
+        VLOG("ctl: bufdump armed: the next %d draws / dispatches log their buffer bindings", (int)n * 32); return 1;
+    }
+    if (!strncmp(line, "keys", 4) && (!line[4] || line[4] == ' ')) {   // "keys <n>": the shader keys of every draw and dispatch for the next n frames
+        long n = line[4] ? atol(line + 5) : 1; if (n <= 0) n = 1; if (n > 60) n = 60;
+        atomic_store(&g_keys_to, vka_frame() + (uint64_t)n);
+        VLOG("ctl: shader keys of the next %ld frames listed", n); return 1;
+    }
     if (!strncmp(line, "screenshot", 10) && (!line[10] || line[10] == ' ')) {
         const char *p = line[10] ? line + 11 : ""; while (*p == ' ') p++;
         dm_gfx_shot_at(1, p); VLOG("ctl: screenshot of the next frame queued%s%s", *p ? " → " : "", p); return 1;
@@ -396,4 +470,5 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
     if (!strcmp(line, "stats")) { atomic_store(&g_stats, 1); return 1; }
     return 0;
 }
+void dm_gfx_passdump_next(long n) { vka_pd_next(n); }   // DM_CTL "passdump <n>" (hle_hid.c ctl_main)
 #endif

@@ -101,6 +101,11 @@ void vka_floor_done(int counted);
 void vka_gpu_floor(void);               // mtl_sub_begin: DM_VK_GPU_FLOOR's GPU clock floor on the queue (vka_dev.c)
 void vka_ctl_sub(void);                 // mtl_sub_begin: live switches queued since the last frame are applied
 void vka_ctl_frame(uint64_t f);         // mtl_set_frame: per-frame counters for "capture" and "stats"
+int vka_keys_on(void);                 // vka_ctl.c: DM_CTL "keys <n>" is listing the shader keys of draws and dispatches
+void vka_pd_next(long n);              // vka_ctl.c: DM_CTL "passdump <n>" - hash each pass attachment of the next n frames
+void vka_pd_frame(uint64_t f);          // vka_ctl_frame: hash and log what two frames have passed
+int vka_bd_on(void);                   // vka_ctl.c: DM_CTL "bufdump <n>" is logging buffer bindings
+void vka_bd_took(void);                 // one draw / dispatch of that request is done
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns);   // vka_exec.c: clears / copies, submissions, recording time so far
 
 // ---------- Device (vka_dev.c) ----------
@@ -151,6 +156,8 @@ typedef struct {
     VkSemaphore tl;                                 // the timeline: value n = submission n has completed
     pthread_mutex_t qmu;                            // the queue is shared by the submit and present threads
     int sparse_res;                                 // sparse residency images can be made (vka_sparse.c): binding on the queue, 2D residency, standard block shape, strict non-resident reads
+    int sparse_buf;                                 // sparse residency buffers can be made (vka_mem.c): hardware virtual memory for NVN sparse virtual pools
+    int sparse_aliased;                             // sparseResidencyAliased feature supported (adds VK_BUFFER_CREATE_SPARSE_ALIASED_BIT)
     uint64_t tl_queued;                             // the highest timeline value a vkQueueSubmit so far signals (under qmu): what a later submission on the queue may wait for
     int tl_host;                                    // the GPU signals no timeline: submissions get fences and the host signals their values (vka_dev.c "Host-signalled timelines")
 } vka_dev;
@@ -311,6 +318,9 @@ void vka_mem_join_due(void);   // the replay thread at a submission's start: joi
 int vka_pool_bda(uint64_t addr, VkDeviceAddress *bda);   // the device address of a pool byte (the table the binding side reads)
 void *vka_mem_mapped(size_t n);   // no placed maps: a mapped allocation as a segment where the driver maps it (the selftest on an emulator)
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max);   // the placed segments by address (guest range and device address); the count
+int vka_vbuf_collect(VkSparseBufferMemoryBindInfo **out_info, uint32_t *out_ninfo, VkSparseMemoryBind **out_binds, uint64_t *out_gen);
+void vka_vbuf_commit(uint64_t gen, int ok);
+void vka_vbuf_drop(uint64_t base);
 uint64_t vka_mem_sink(void);   // raw global memory's sink for accesses in no pool (entry 0 of its table); 0 if none
 uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan memory now (and the peak)
 
@@ -540,6 +550,7 @@ int vka_dlss_scale_alpha(VkCommandBuffer cb, VkImageView in, int sx, int sy, int
 int vka_dlss_ready(void);   // the stand-in's pipelines are made (vka_dlss_scale can run)
 // The control line "screenshot" (vka_ctl.c): the present copies the window texture's crop into its command buffer, then hands the texels to the PNG writer once that submission is done
 void vka_ctl_shot_record(VkCommandBuffer cb, vka_img *im, VkFormat fmt, int cx, int cy, int cw, int ch);
+void vka_pd_record(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, uint64_t pass);   // vka_draw.c at a pass end
 void vka_ctl_shot_done(VkFence fence);
 int vka_png_rgb(const char *path, const uint8_t *rgb, int w, int h);   // vka_ctl.c: an RGB8 picture to a PNG on the caller's thread
 const char *vka_ctl_dir(void);                                         // vka_ctl.c: the folder of DM_CTL's file
@@ -667,6 +678,7 @@ void vka_shader_i64_hook(void);               // vka_dev.c, before vka_shader_pf
 VkShaderModule vka_shader_pfb_pick(VkShaderModule m, int a2c, int alpha_func);   // a pixel module given early tests, or its twin without them for a pipeline that needs late ones
 uint32_t vka_shader_sg_pin(int stage);              // DMSH_VK_STAGE_*: the subgroup size its subgroup shaders' pipelines require (vka_shader.c sg_plan), 0 = none
 VkShaderModule vka_shader_cs_module(vka_shader *s);  // a compute shader's module: its DMSH_VK_MOD_SHUFFLE_LDS one where the device takes it (vka_shader.c shuffle_plan) and the shader does not run as one-invocation subgroups, else the base
+int vka_shader_is_persistent(uint64_t key);          // 1 if compute shader key has a persistent-thread atomic loop (no WorkgroupId/GlobalInvocationId/NumWorkgroups)
 VkShaderModule vka_shader_spec_module(vka_shader *s, int gl);   // a task / mesh module with its specialization constants folded (GL depth = gl), VK_NULL_HANDLE = not needed
 int vka_shader_img_ok(vka_shader *s, uint64_t umask, uint64_t smask);   // 1 = vka_shader_img_module has a module for these masks (asked without holding one)
 VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t smask);   // a compute module with the float storage images at bindings umask / smask as uint / int (vka_spv_img_retype); VK_NULL_HANDLE = cannot
